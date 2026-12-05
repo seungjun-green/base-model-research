@@ -44,7 +44,7 @@ reopens the saved experiment. All notebooks launch the same Python package.
 1. `00_setup_and_checks.ipynb`: inspect environment and diagnostics; profile the four shapes.
 2. `01_prepare_data.ipynb`: prepare the common dataset once.
 3. `02_standard_proxy_search.ipynb`: standard family's 32 trials.
-4. `03_modified_proxy_search.ipynb`: previous attention + ReLU with a learned weight per layer, using the standard proxy's 32 combinations.
+4. `03_modified_proxy_search.ipynb`: previous attention with a learned weight per layer and no ReLU on the attention sum, using the standard proxy's 32 combinations.
 5. `04_train_standard_main.ipynb`: transfer the standard winning settings.
 6. `05_train_modified_main.ipynb`: original GELU-gated main model, which requires a winner from its original gated proxy.
 7. `06_benchmarks.ipynb`: run the five-model comparison.
@@ -55,9 +55,8 @@ Colab decodes the original Qwen tokens and re-encodes documents with TinyLlama o
 The ETA includes this conversion. Checkpoints and metrics go under `My Drive/bmr/runs/standard_158m_timing_fineweb_edu/`.
 
 In notebooks 02 and 03, the first code cell mounts Google Drive. In the next cell,
-set `MICROBATCH_SIZE`, `RUN_SMOKE`, and `RUN_FULL`. Notebook 02 defaults to 4 sequences.
-In 03, `MICROBATCH_SIZE = None` uses the ongoing sweep's size, then the standalone
-trial's size if available, otherwise 16. A manual size must divide 128.
+set `MICROBATCH_SIZE`, `RUN_SMOKE`, and `RUN_FULL`. Notebook 02 defaults to 4 sequences
+and notebook 03 defaults to 16. A manual size must divide 128.
 To run a fresh sweep with a different size, choose a new `EXPERIMENT` in the storage cell
 and use that name in subsequent notebooks for that experiment.
 Notebook 02 enables only `RUN_SMOKE`, which trains trial 000 on 20 tokens per
@@ -65,10 +64,11 @@ parameter (about 267 million tokens) and validates 20 times. For the full search
 set `RUN_SMOKE = False` and `RUN_FULL = True`. A completed trial 000 counts toward
 the 32, leaving 31 trials. Enabling both runs trial 000 first and then the remaining trials.
 
-Notebook 03 enables the full sweep by default. It checks the standalone learned-alpha
-`trial_000` on Drive and reuses it if the architecture, hyperparameters, training
-settings and corpus match. Find `results.csv`, `best_hparams.json`, and per-trial
-metrics under `My Drive/bmr/runs/learned_alpha_proxy_sweep/proxy/previous_attention_relu_with_alpha/`.
+Notebook 03 enables the full sweep by default. All 32 trials, including trial 000, run
+under the no-ReLU architecture. On rerun the sweep skips its finished trials.
+Find `results.csv`, `best_hparams.json`, and per-trial metrics under
+`My Drive/bmr/runs/learned_alpha_no_relu_proxy_sweep/proxy/previous_attention_with_alpha/`.
+The earlier ReLU sweep used `My Drive/bmr/runs/learned_alpha_proxy_sweep/`.
 
 Notebooks 02–05 display a tqdm bar for optimizer updates with training loss, tokens
 per second, and estimated time remaining. A resumed main run starts the bar at its saved step.

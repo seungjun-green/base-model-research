@@ -292,26 +292,22 @@ write_notebook(
 for family, number in (("standard", "02"), ("modified", "03")):
     learned_alpha = family == "modified"
     architecture = (
-        "Modified 13.3M proxy · previous attention + ReLU with learned alpha"
+        "Modified 13.3M proxy · learned previous attention without ReLU"
         if learned_alpha
         else "Standard 13.3M proxy"
     )
-    experiment = "learned_alpha_proxy_sweep" if learned_alpha else "standard_vs_gated_160m_tinyllama"
-    reuse_arg = (
-        ', reuse_trial_000=RUNS.parent / "proxy_previous_attention_relu_with_alpha" / "trial_000"'
-        if learned_alpha
-        else ""
-    )
+    experiment = "learned_alpha_no_relu_proxy_sweep" if learned_alpha else "standard_vs_gated_160m_tinyllama"
     introduction = []
     if learned_alpha:
         introduction.append(
             markdown("""
-            Each layer computes `relu(x + current_attention + alpha * previous_attention)`.
-            Layers 2–28 learn one scalar each, starting at zero. The 32 trials use the
+            Each layer computes `h = x + current_attention + alpha * previous_attention`.
+            Layer 1 uses `h = x + current_attention`. Layers 2–28 learn one scalar each,
+            starting at zero. The FFN still receives `RMSNorm(h)` and uses SwiGLU.
+            The 32 trials use the
             standard sweep's hyperparameter list and full-width backbone. Each trial trains on
             266,527,260 TinyLlama tokens and saves all 27 alphas at each of 20 validations.
-            A matching completed trial 000 from the standalone learned-alpha notebook counts
-            toward the 32 automatically.
+            This sweep starts at trial 000 and skips trials already finished in this experiment.
         """)
         )
     notebook(
@@ -321,15 +317,19 @@ for family, number in (("standard", "02"), ("modified", "03")):
             *introduction,
             code(f"""
             # Copy proxy data from Google Drive to /content
+            model_family = ModelConfig.load(REPO / "configs/models/{family}_proxy.yaml").family
+            if model_family != "{"previous_attention_with_alpha" if learned_alpha else "standard"}":
+                raise ValueError("This experiment is pinned to a different architecture. "
+                                 "Set EXPERIMENT to '{experiment}' and rerun setup.")
             PROXY_DATA = stage_proxy_data(SAVED_DATA, DATA, proxy_training_targets(REPO, "{family}"))
             print(f"Proxy data ready at {{PROXY_DATA}}.")
         """),
             code(f"""
-            FAMILY_RUNS = RUNS / "proxy" / ModelConfig.load(REPO / "configs/models/{family}_proxy.yaml").family
+            FAMILY_RUNS = RUNS / "proxy" / model_family
             print("Sweep results:", FAMILY_RUNS)
 
             def run_proxy(*, first_only=False):
-                sweep_args = proxy_sweep_args(REPO, RUNS, "{family}", MICROBATCH_SIZE, PROXY_DATA{reuse_arg})
+                sweep_args = proxy_sweep_args(REPO, RUNS, "{family}", MICROBATCH_SIZE, PROXY_DATA)
                 options = ["--end", 1] if first_only else []
                 print("Starting the {family} proxy trainer…", flush=True)
                 run_with_progress([sys.executable, "-u", "-m", "base_model_research.cli", "sweep",
@@ -362,7 +362,7 @@ for family, number in (("standard", "02"), ("modified", "03")):
         experiment=experiment,
         proxy_controls=code(f"""
             # Run controls
-            MICROBATCH_SIZE = {"None  # Reuse the saved size, or default to 16. Set a divisor of 128 to override." if learned_alpha else "4  # Sequences per GPU microbatch. Choose a divisor of 128."}
+            MICROBATCH_SIZE = {16 if learned_alpha else 4}  # Sequences per GPU microbatch. Choose a divisor of 128.
             RUN_SMOKE = {not learned_alpha}
             RUN_FULL = {learned_alpha}
             # RUN_SMOKE trains one full trial (~267M tokens, 20 validations).

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .config import (
     DEFAULT_TRAINING_TARGETS,
+    LEARNED_ALPHA_FAMILIES,
     SHARED_TRAINING_FIELDS,
     Hyperparameters,
     ModelConfig,
@@ -74,9 +75,7 @@ def main():
             p.add_argument("--end", type=int)
     p = commands.add_parser("summarize")
     p.add_argument("--output", required=True, help="Family directory, e.g. runs/proxy/standard")
-    p.add_argument(
-        "--family", required=True, choices=["standard", "modified", "previous_attention_relu_with_alpha"]
-    )
+    p.add_argument("--family", required=True, choices=["standard", "modified", *LEARNED_ALPHA_FAMILIES])
     p.add_argument("--trials", default="experiments/trials_seed42.json")
     p = commands.add_parser("benchmark")
     p.add_argument("--config", default="configs/evaluation.yaml")

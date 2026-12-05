@@ -1,4 +1,4 @@
-family: previous_attention_relu_with_alpha
+family: previous_attention_with_alpha
 d_model: 144
 n_layers: 28
 n_heads: 16

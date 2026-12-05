@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .config import dump_json, json_fingerprint
+from .config import LEARNED_ALPHA_FAMILIES, dump_json, json_fingerprint
 from .data import TokenCorpus
 from .gate_gradients import GateGradientLog
 from .models import parameter_count
@@ -389,7 +389,7 @@ def _train_locked(
                     failure = {"failed_at_step": step, "failure_reason": "Nonfinite validation loss"}
                     break
                 metrics["validation_loss"] = final_validation
-                if model_config.family == "previous_attention_relu_with_alpha":
+                if model_config.family in LEARNED_ALPHA_FAMILIES:
                     metrics["alpha_by_layer"] = {
                         str(number): layer.previous_attention_alpha.item()
                         for number, layer in enumerate(model.layers, start=1)

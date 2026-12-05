@@ -543,8 +543,10 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
     calls = []
     standalone = runs.parent / "proxy_previous_attention_relu_with_alpha" / "trial_000"
     if family == "modified":
+        assert 'EXPERIMENT = "learned_alpha_no_relu_proxy_sweep"' in cells[0]
+        assert model.family == "previous_attention_with_alpha"
         train(
-            model,
+            replace(model, family="previous_attention_relu_with_alpha"),
             Hyperparameters(**manifest["trials"][0]["hyperparameters"]),
             training,
             corpus,
@@ -560,10 +562,7 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
         assert data != corpus and size == 2 and "--cache-dir" not in command
         assert "--stop-after-updates" not in command and "--activation-checkpointing" not in command
         calls.append(data)
-        reuse = (
-            Path(command[command.index("--reuse-trial-000") + 1]) if "--reuse-trial-000" in command else None
-        )
-        assert reuse == (standalone if family == "modified" else None)
+        assert "--reuse-trial-000" not in command
         sweep(
             model,
             replace(training, microbatch_size=size),
@@ -572,7 +571,6 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
             trials,
             device="cpu",
             end=int(command[command.index("--end") + 1]) if "--end" in command else None,
-            reuse_trial_000=reuse,
         )
 
     monkeypatch.setattr(progress, "run_with_progress", run_with_progress)
@@ -589,9 +587,9 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
         exec(compile(source, str(path), "exec"), env)  # noqa: S102 - generated notebook code
 
     execute(cells[1])
-    assert env["MICROBATCH_SIZE"] == (None if family == "modified" else 4)
+    assert env["MICROBATCH_SIZE"] == (16 if family == "modified" else 4)
     assert env["RUN_FULL"] == (family == "modified")
-    env.update(MICROBATCH_SIZE=None if family == "modified" else 2, RUN_FULL=True, RUN_SMOKE=True)
+    env.update(MICROBATCH_SIZE=2, RUN_FULL=True, RUN_SMOKE=True)
     # Skip checkout and pip installation, as Colab setup has its own test.
     execute(cells[2][cells[2].index("sys.path.insert(") :])
     execute(cells[3])
@@ -612,8 +610,8 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
     assert sum("validation_loss" in row for row in metrics) == 20
     if family == "modified":
         assert all("alpha_by_layer" in row for row in metrics if "validation_loss" in row)
-        assert run["selection"] == {"trial_id": "trial_000"}
-        assert (standalone / "result.json").read_bytes() == result_path.read_bytes()
+        assert run["selection"] is None and run["model"]["family"] == "previous_attention_with_alpha"
+        assert json.loads((standalone / "result.json").read_text())["fingerprint"] != result["fingerprint"]
     assert not second_trial.exists() and not (family_runs / "best_hparams.json").exists()
     first_save = result_path.stat().st_mtime_ns
 

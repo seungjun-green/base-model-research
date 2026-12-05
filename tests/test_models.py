@@ -16,7 +16,7 @@ def test_all_four_exact_parameter_counts():
     assert standard.width_mult == 1 and standard.d_model == 144 and standard.vocab_size == 32_000
     assert standard.at_width(4) == ModelConfig.load("configs/models/standard_main.yaml")
     assert ModelConfig.load("configs/models/modified_proxy.yaml") == replace(
-        standard, family="previous_attention_relu_with_alpha"
+        standard, family="previous_attention_with_alpha"
     )
     assert counts["modified_proxy"]["parameters"] == counts["standard_proxy"]["parameters"] + 27
     assert counts["standard_main"]["parameters"] == 157_814_784
@@ -79,8 +79,10 @@ def test_modified_equations_and_first_layer(tiny_config, hp):
         x, a_previous, f_previous = expected, a, f
 
 
-def test_previous_attention_alpha_is_a_trainable_scalar_on_only_the_previous_branch(tiny_config, hp):
-    model = build_model(replace(tiny_config, family="previous_attention_relu_with_alpha", n_layers=3), hp)
+@pytest.mark.parametrize("family", ["previous_attention_with_alpha", "previous_attention_relu_with_alpha"])
+def test_previous_attention_alpha_is_a_trainable_scalar_on_only_the_previous_branch(tiny_config, hp, family):
+    torch.manual_seed(42)
+    model = build_model(replace(tiny_config, family=family, n_layers=3), hp)
     first, second, third = model.layers
     assert first.previous_attention_alpha is None
     for layer in (second, third):
@@ -93,12 +95,24 @@ def test_previous_attention_alpha_is_a_trainable_scalar_on_only_the_previous_bra
     with torch.no_grad():
         second.previous_attention_alpha.fill_(-0.5)
     output, current, _ = second(x, previous)
-    h = F.relu(x + current - 0.5 * previous)
+    h = x + current - 0.5 * previous
+    if family == "previous_attention_relu_with_alpha":
+        h = F.relu(h)
     expected = h + second.ffn(second.post_attention_norm(h))
     torch.testing.assert_close(output, expected)
     output.sum().backward()
     assert second.previous_attention_alpha.grad.abs() > 0
     assert previous.grad.abs().sum() > 0
+
+
+def test_no_relu_proxy_matches_standard_at_zero_alpha(tiny_config, hp):
+    cfg = replace(tiny_config, n_layers=3)
+    torch.manual_seed(42)
+    standard = build_model(cfg, hp)
+    torch.manual_seed(42)
+    learned = build_model(replace(cfg, family="previous_attention_with_alpha"), hp)
+    tokens = torch.tensor([[1, 4, 2, 7], [2, 5, 3, 6]])
+    torch.testing.assert_close(learned(tokens), standard(tokens), rtol=0, atol=0)
 
 
 def test_previous_block_branch_is_differentiable(tiny_config, hp):

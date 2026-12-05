@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from .config import GATE_VARIANTS, Hyperparameters, ModelConfig
+from .config import GATE_VARIANTS, LEARNED_ALPHA_FAMILIES, Hyperparameters, ModelConfig
 
 
 class RMSNorm(nn.Module):
@@ -109,7 +109,7 @@ class DecoderLayer(nn.Module):
             "previous_attention_relu_with_alpha",
         )
         self.previous_attention_alpha = None
-        if config.family == "previous_attention_relu_with_alpha" and layer_index > 0:
+        if config.family in LEARNED_ALPHA_FAMILIES and layer_index > 0:
             self.previous_attention_alpha = nn.Parameter(torch.zeros(()))
         self.input_norm = RMSNorm(config.d_model, config.rms_norm_eps)
         self.post_attention_norm = RMSNorm(config.d_model, config.rms_norm_eps)
@@ -126,11 +126,12 @@ class DecoderLayer(nn.Module):
             h = attention + self.attention_gate(x, x if previous_attention is None else previous_attention)
         else:
             h = x + attention
-            if self.previous_attention_relu:
-                if previous_attention is not None:
-                    if self.previous_attention_alpha is not None:
-                        previous_attention = self.previous_attention_alpha * previous_attention
+            if previous_attention is not None:
+                if self.previous_attention_alpha is not None:
+                    h = h + self.previous_attention_alpha * previous_attention
+                elif self.previous_attention_relu:
                     h = h + previous_attention
+            if self.previous_attention_relu:
                 h = F.relu(h)
         ffn = self.ffn(self.post_attention_norm(h))
         if self.modified:

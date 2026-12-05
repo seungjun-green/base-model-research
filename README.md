@@ -1,7 +1,7 @@
 # Base model architecture research
 
 The PyTorch proxy experiments compare a standard Qwen3-style decoder with a
-decoder that learns how much previous-layer attention to add before ReLU.
+decoder that learns how much previous-layer attention to add to the residual stream.
 Both train from scratch with μP on the same 32 hyperparameter combinations.
 The [original experiment outline](PROJECT_OUTLINE.md) describes the earlier GELU-gated architecture.
 
@@ -20,8 +20,8 @@ and checkpoints belong to the original experiment.
 All models have 28 layers, tied embeddings, QK normalization, RoPE, and SwiGLU.
 Attention projections use explicit head dimensions; query heads × head dimension
 does not have to equal hidden width. The modified proxy uses the standard proxy's
-dimensions. Its attention update is `relu(x + current_attention + alpha * previous_attention)`.
-Each of layers 2–28 learns one zero-initialized scalar. Layer 1 uses `relu(x + current_attention)`.
+dimensions. Its attention update is `h = x + current_attention + alpha * previous_attention`.
+Each of layers 2–28 learns one zero-initialized scalar. Layer 1 uses `h = x + current_attention`.
 
 Shared defaults: seed 42, context 2048, global batch 128, Adam betas (0.9, 0.95),
 epsilon 1e-8, zero weight decay, global gradient clipping 1.0, BF16 autocast with
@@ -65,8 +65,7 @@ trains trial 000 once with `ReLU(x + current_attention + previous_attention)`. I
 and 16 query / 8 KV heads match the standard 13,326,336-parameter proxy.
 
 Run all 32 learned-alpha proxies in [notebook 03 in Colab](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/03_modified_proxy_search.ipynb).
-It reuses a matching completed run from the [standalone trial 000 notebook](notebooks/trial_000_previous_attention_relu_with_alpha_proxy.ipynb)
-and saves the 27 layer weights alongside each validation loss.
+It trains a fresh trial 000 for the no-ReLU architecture and saves the 27 layer weights alongside each validation loss.
 
 All Colab notebooks use the selected runtime's Python and PyTorch. Setup
 installs the project and its dependencies into that runtime. Notebook 06 also
@@ -91,7 +90,7 @@ python -m pytest -q
 ```bash
 bmr prepare-data --output data/fineweb_edu_tinyllama
 bmr sweep --model configs/models/standard_proxy.yaml --data data/fineweb_edu_tinyllama --output runs/standard_vs_gated_160m_tinyllama/proxy
-bmr sweep --model configs/models/modified_proxy.yaml --data data/fineweb_edu_tinyllama --output runs/learned_alpha_proxy_sweep/proxy
+bmr sweep --model configs/models/modified_proxy.yaml --data data/fineweb_edu_tinyllama --output runs/learned_alpha_no_relu_proxy_sweep/proxy
 ```
 
 `experiments/trials_seed42.json` is the committed list of 32 combinations. Its
@@ -151,7 +150,7 @@ training-token position. `checkpoints/latest.json` identifies the latest complet
 save by step and SHA-256 checksum. The final save includes the last optimizer update.
 
 On hosted Colab, approve the Drive mount in **Experiment storage**. Checkpoints and
-results go under `My Drive/bmr/runs/`. Notebook 03 uses `learned_alpha_proxy_sweep/`
+results go under `My Drive/bmr/runs/`. Notebook 03 uses `learned_alpha_no_relu_proxy_sweep/`
 for the learned-alpha sweep. The standard and original GELU-gated experiments use
 `standard_vs_gated_160m_tinyllama/`. Notebook 01 saves the shared
 corpus under `My Drive/bmr/data/` for use across runtimes. The proxy smoke run
