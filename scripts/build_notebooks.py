@@ -48,6 +48,40 @@ def storage_cell(experiment, data_folder):
     """)
 
 
+HF_ACCOUNT = textwrap.dedent("""
+    from getpass import getpass
+    from huggingface_hub import HfApi, get_token
+
+    api = HfApi(token=get_token() or getpass("Hugging Face token (hidden): "))
+    repo_id = api.whoami()["name"] + "/bmr-fineweb-edu-tinyllama"
+""").strip()
+
+
+def hub_proxy_storage(experiment):
+    return code(f"""
+        # Experiment storage
+        import os
+        from pathlib import Path
+
+        in_colab = Path("/content").is_dir() and not Path("/workspace").is_dir()
+        USE_GOOGLE_DRIVE = in_colab  # Save Colab results to Drive. RunPod uses its volume disk.
+        default_workspace = "/workspace/bmr" if Path("/workspace").is_dir() else "~/bmr-workspace"
+        if in_colab:
+            default_workspace = "/content/bmr"
+        WORKSPACE = Path(os.environ.get("BMR_WORKSPACE", default_workspace)).expanduser().resolve()
+        EXPERIMENT = "{experiment}"
+        DATA = WORKSPACE / "data" / "hf_proxy_shards"
+        if USE_GOOGLE_DRIVE:
+            from google.colab import drive
+            drive.mount("/content/drive")
+            storage = Path("/content/drive/MyDrive/bmr")
+        else:
+            storage = WORKSPACE
+        RUNS = storage / "runs" / EXPERIMENT
+        print("Experiment outputs:", RUNS)
+    """)
+
+
 BOOTSTRAP = """
     def run(*arguments):
         subprocess.run([sys.executable, "-m", "base_model_research.cli", *map(str, arguments)],
@@ -122,6 +156,7 @@ def notebook(
     cells,
     *,
     proxy_controls=None,
+    hub_proxy=False,
     training=False,
     benchmark=False,
     gpu=True,
@@ -141,19 +176,24 @@ def notebook(
 
         """)
         bootstrap += (ROOT / "scripts" / "colab_proxy.py").read_text()
+        if hub_proxy:
+            bootstrap += "\n" + (ROOT / "scripts" / "hub_proxy.py").read_text()
     else:
         bootstrap += textwrap.dedent(BOOTSTRAP)
         if training:
             bootstrap += textwrap.dedent(TRAINING_LAUNCHER)
     runtime = "Select the RTX PRO 6000 GPU" if gpu else "Select a CPU runtime"
+    instructions = (
+        "Run on an RTX PRO 6000 in RunPod JupyterLab or Colab. Run the CPU upload notebook once first. "
+        "Use a Hugging Face read token for the same account. Set HF_TOKEN or enter it at the hidden prompt."
+        if hub_proxy
+        else f"{runtime} in Colab, run the cells in order, and approve the Google Drive mount when prompted."
+    )
     write_notebook(
         name,
         [
-            markdown(
-                f"# {title}\n\n{runtime} in Colab, run the cells in order, "
-                "and approve the Google Drive mount when prompted."
-            ),
-            storage_cell(experiment, data_folder),
+            markdown(f"# {title}\n\n{instructions}"),
+            hub_proxy_storage(experiment) if hub_proxy else storage_cell(experiment, data_folder),
             *([proxy_controls] if proxy_controls is not None else []),
             code(bootstrap),
             *cells,
@@ -289,6 +329,66 @@ write_notebook(
     {},
 )
 
+write_notebook(
+    "01_upload_data_to_hf.ipynb",
+    [
+        markdown("""
+            # Upload the prepared FineWeb-Edu corpus to Hugging Face
+
+            Select a **CPU** runtime and **Run all**. Mount the Drive containing
+            `My Drive/bmr/data/fineweb_edu_tinyllama`. Use a Hugging Face token with write access
+            to your personal datasets. You can use a Colab secret named `HF_TOKEN` or the hidden prompt.
+            This uploads the original shards, tokenizer, and manifest to your own private dataset.
+        """),
+        code("""
+            from pathlib import Path
+            import json
+            import subprocess
+            import sys
+            from google.colab import drive
+
+            drive.mount("/content/drive")
+            SOURCE = Path("/content/drive/MyDrive/bmr/data/fineweb_edu_tinyllama")
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "huggingface-hub>=0.30,<2"], check=True)
+        """),
+        code(
+            HF_ACCOUNT
+            + "\n\n"
+            + textwrap.dedent("""
+            manifest_file = SOURCE / "manifest.json"
+            manifest = json.loads(manifest_file.read_text())
+            if (manifest["tokenizer"] != "TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T"
+                    or manifest["dtype"] != "<u4" or manifest["format_version"] != 1):
+                raise ValueError(f"Expected the prepared TinyLlama-tokenized corpus at {SOURCE}.")
+            shards = [s for split in ("train", "validation") for s in manifest["splits"][split]["shards"]]
+            for shard in shards:
+                name = shard["path"]
+                if Path(name).name != name or (SOURCE / name).stat().st_size != 4 * shard["tokens"]:
+                    raise ValueError(f"Invalid shard in Drive: {name}")
+            if not (SOURCE / "tokenizer/tokenizer_config.json").is_file():
+                raise FileNotFoundError("Missing tokenizer/tokenizer_config.json in Drive.")
+
+            api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
+            if not api.dataset_info(repo_id).private:
+                raise ValueError(f"{repo_id} is public. Set its visibility to private before uploading.")
+            print(f"Uploading {len(shards)} shards and the tokenizer to {repo_id}…", flush=True)
+            api.upload_folder(repo_id=repo_id, repo_type="dataset", folder_path=SOURCE,
+                              allow_patterns=[s["path"] for s in shards] + ["tokenizer/*"])
+            uploaded = {item.path: item for item in api.list_repo_tree(repo_id, repo_type="dataset")}
+            for shard in shards:
+                item = uploaded[shard["path"]]
+                if item.size != shard["tokens"] * 4 or (item.lfs and item.lfs.sha256 != shard["sha256"]):
+                    raise ValueError(f"Uploaded shard differs from the manifest: {item.path}")
+            # Publish the manifest after all shards have arrived.
+            api.upload_file(repo_id=repo_id, repo_type="dataset", path_or_fileobj=manifest_file,
+                            path_in_repo="manifest.json")
+            print(f"Ready for notebook 03: https://huggingface.co/datasets/{repo_id}")
+        """)
+        ),
+    ],
+    {"colab": {"name": "01_upload_data_to_hf.ipynb"}},
+)
+
 for family, number in (("standard", "02"), ("modified", "03")):
     learned_alpha = family == "modified"
     architecture = (
@@ -298,14 +398,19 @@ for family, number in (("standard", "02"), ("modified", "03")):
     )
     experiment = "learned_alpha_no_relu_proxy_sweep" if learned_alpha else "standard_vs_gated_160m_tinyllama"
     introduction = []
+    data_header = "# Copy proxy data from Google Drive to /content"
+    data_call = 'stage_proxy_data(SAVED_DATA, DATA, proxy_training_targets(REPO, "standard"))'
+    cache_option = ""
     if learned_alpha:
+        data_header = "# Download proxy shards from Hugging Face\n" + HF_ACCOUNT + "\n"
+        data_call = 'download_proxy_data(api, repo_id, DATA, proxy_training_targets(REPO, "modified"))'
+        cache_option = '"--cache-dir", str(DATA), '
         introduction.append(
             markdown("""
             Each layer computes `h = x + current_attention + alpha * previous_attention`.
             Layer 1 uses `h = x + current_attention`. Layers 2–28 learn one scalar each,
             starting at zero. The FFN still receives `RMSNorm(h)` and uses SwiGLU.
-            The 32 trials use the
-            standard sweep's hyperparameter list and full-width backbone. Each trial trains on
+            The 32 trials use the standard sweep's hyperparameter list and full-width backbone. Each trial trains on
             266,527,260 TinyLlama tokens and saves all 27 alphas at each of 20 validations.
             This sweep starts at trial 000 and skips trials already finished in this experiment.
         """)
@@ -315,15 +420,18 @@ for family, number in (("standard", "02"), ("modified", "03")):
         f"{architecture}: 32 shared trials",
         [
             *introduction,
-            code(f"""
-            # Copy proxy data from Google Drive to /content
+            code(
+                data_header
+                + "\n"
+                + textwrap.dedent(f"""
             model_family = ModelConfig.load(REPO / "configs/models/{family}_proxy.yaml").family
             if model_family != "{"previous_attention_with_alpha" if learned_alpha else "standard"}":
                 raise ValueError("This experiment is pinned to a different architecture. "
                                  "Set EXPERIMENT to '{experiment}' and rerun setup.")
-            PROXY_DATA = stage_proxy_data(SAVED_DATA, DATA, proxy_training_targets(REPO, "{family}"))
+            PROXY_DATA = {data_call}
             print(f"Proxy data ready at {{PROXY_DATA}}.")
-        """),
+        """).lstrip()
+            ),
             code(f"""
             FAMILY_RUNS = RUNS / "proxy" / model_family
             print("Sweep results:", FAMILY_RUNS)
@@ -333,7 +441,7 @@ for family, number in (("standard", "02"), ("modified", "03")):
                 options = ["--end", 1] if first_only else []
                 print("Starting the {family} proxy trainer…", flush=True)
                 run_with_progress([sys.executable, "-u", "-m", "base_model_research.cli", "sweep",
-                                   *sweep_args, *map(str, options)], cwd=REPO)
+                                   *sweep_args, {cache_option}*map(str, options)], cwd=REPO)
         """),
             code("""
             # Smoke run · train trial 000 on 20 tokens per parameter
@@ -360,6 +468,7 @@ for family, number in (("standard", "02"), ("modified", "03")):
         """),
         ],
         experiment=experiment,
+        hub_proxy=learned_alpha,
         proxy_controls=code(f"""
             # Run controls
             MICROBATCH_SIZE = {16 if learned_alpha else 4}  # Sequences per GPU microbatch. Choose a divisor of 128.

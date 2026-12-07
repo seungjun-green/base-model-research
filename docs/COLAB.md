@@ -44,6 +44,7 @@ reopens the saved experiment. All notebooks launch the same Python package.
 1. `00_setup_and_checks.ipynb`: inspect environment and diagnostics; profile the four shapes.
 2. `01_prepare_data.ipynb`: prepare the common dataset once.
 3. `02_standard_proxy_search.ipynb`: standard family's 32 trials.
+   Before notebook 03, run [the Hugging Face upload notebook](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/01_upload_data_to_hf.ipynb) once on a Colab CPU. Give it a write token. It uploads the prepared Drive corpus to the private dataset `<your-HF-username>/bmr-fineweb-edu-tinyllama`.
 4. `03_modified_proxy_search.ipynb`: previous attention with a learned weight per layer and no ReLU on the attention sum, using the standard proxy's 32 combinations.
 5. `04_train_standard_main.ipynb`: transfer the standard winning settings.
 6. `05_train_modified_main.ipynb`: original GELU-gated main model, which requires a winner from its original gated proxy.
@@ -54,7 +55,7 @@ on the RTX PRO 6000. It trains one standard main model with a seeded random draw
 Colab decodes the original Qwen tokens and re-encodes documents with TinyLlama on demand.
 The ETA includes this conversion. Checkpoints and metrics go under `My Drive/bmr/runs/standard_158m_timing_fineweb_edu/`.
 
-In notebooks 02 and 03, the first code cell mounts Google Drive. In the next cell,
+In hosted Colab, the first code cell in notebooks 02 and 03 mounts Google Drive for results. In the next cell,
 set `MICROBATCH_SIZE`, `RUN_SMOKE`, and `RUN_FULL`. Notebook 02 defaults to 4 sequences
 and notebook 03 defaults to 16. A manual size must divide 128.
 To run a fresh sweep with a different size, choose a new `EXPERIMENT` in the storage cell
@@ -66,6 +67,10 @@ the 32, leaving 31 trials. Enabling both runs trial 000 first and then the remai
 
 Notebook 03 enables the full sweep by default. All 32 trials, including trial 000, run
 under the no-ReLU architecture. On rerun the sweep skips its finished trials.
+In RunPod JupyterLab, open notebook 03 on the GPU Pod and select **Run All Cells**.
+Use a read token for the same Hugging Face account, through `HF_TOKEN` or the hidden prompt.
+The notebook downloads and verifies about 1.3 GB of training and validation shards,
+reuses them across trials, and saves results under `/workspace/bmr/runs/`.
 Find `results.csv`, `best_hparams.json`, and per-trial metrics under
 `My Drive/bmr/runs/learned_alpha_no_relu_proxy_sweep/proxy/previous_attention_with_alpha/`.
 The earlier ReLU sweep used `My Drive/bmr/runs/learned_alpha_proxy_sweep/`.
@@ -86,7 +91,7 @@ the main run restarts from its seed.
 Hosted notebooks use `drive.mount("/content/drive")`. Keep `USE_GOOGLE_DRIVE = True`
 in the **Experiment storage** cell. Notebook 01 prepares the corpus on the runtime SSD, then copies the
 tokenizer, manifest, and verified shards to `My Drive/bmr/data/fineweb_edu_tinyllama/`
-(about 12.7 GB). Before either proxy mode starts, the notebook copies the training shards
+(about 12.7 GB). Before either proxy mode in notebook 02 starts, it copies the training shards
 covering its token budget and the validation split into `/content/bmr/data/proxy_shards/`
 (about 1.3 GB combined). Run **Copy proxy data from Google Drive to /content** after setup.
 Its tqdm bar shows how many shards are ready. All trials on that runtime read

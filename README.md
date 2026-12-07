@@ -64,7 +64,8 @@ The [previous-attention ReLU notebook in Colab](https://colab.research.google.co
 trains trial 000 once with `ReLU(x + current_attention + previous_attention)`. Its FFN width of 432
 and 16 query / 8 KV heads match the standard 13,326,336-parameter proxy.
 
-Run all 32 learned-alpha proxies in [notebook 03 in Colab](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/03_modified_proxy_search.ipynb).
+Run the [CPU upload notebook](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/01_upload_data_to_hf.ipynb) once to copy the prepared Drive corpus into your private Hugging Face dataset.
+Open [notebook 03](notebooks/03_modified_proxy_search.ipynb) in RunPod JupyterLab or [Colab](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/03_modified_proxy_search.ipynb) with a read token for the same Hugging Face account. It downloads the proxy shards automatically and runs the 32 trials.
 It trains a fresh trial 000 for the no-ReLU architecture and saves the 27 layer weights alongside each validation loss.
 
 All Colab notebooks use the selected runtime's Python and PyTorch. Setup

@@ -252,7 +252,7 @@ def test_actual_harness_evaluates_offline_task(monkeypatch, tiny_config, hp):
 
 def test_notebook_cells_are_valid_python_and_have_no_saved_outputs():
     notebooks = list(Path("notebooks").glob("*.ipynb"))
-    assert len(notebooks) == 12
+    assert len(notebooks) == 13
     for path in [*notebooks, Path("notebooks/local/01_prepare_data.ipynb")]:
         notebook = json.loads(path.read_text())
         if path.parent.name == "local":
@@ -559,7 +559,9 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
         data = Path(command[command.index("--data") + 1])
         size = int(command[command.index("--microbatch-size") + 1])
         assert data.is_relative_to(tmp_path / "runtime")
-        assert data != corpus and size == 2 and "--cache-dir" not in command
+        cache = Path(command[command.index("--cache-dir") + 1]) if "--cache-dir" in command else None
+        assert data != corpus and size == 2
+        assert cache == (env["DATA"] if family == "modified" else None)
         assert "--stop-after-updates" not in command and "--activation-checkpointing" not in command
         calls.append(data)
         assert "--reuse-trial-000" not in command
@@ -571,6 +573,7 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
             trials,
             device="cpu",
             end=int(command[command.index("--end") + 1]) if "--end" in command else None,
+            cache_dir=cache,
         )
 
     monkeypatch.setattr(progress, "run_with_progress", run_with_progress)
@@ -592,6 +595,19 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
     env.update(MICROBATCH_SIZE=2, RUN_FULL=True, RUN_SMOKE=True)
     # Skip checkout and pip installation, as Colab setup has its own test.
     execute(cells[2][cells[2].index("sys.path.insert(") :])
+    if family == "modified":
+        from unittest.mock import Mock
+
+        import huggingface_hub
+
+        monkeypatch.setattr(huggingface_hub, "get_token", lambda: "test-token")
+        monkeypatch.setattr(huggingface_hub, "HfApi", lambda token: Mock(whoami=lambda: {"name": "tester"}))
+
+        def stage_download(api, repo_id, cache, budget):
+            assert repo_id == "tester/bmr-fineweb-edu-tinyllama"
+            return env["stage_proxy_data"](corpus, cache, budget)
+
+        env["download_proxy_data"] = stage_download  # The actual Hub transfer is tested independently.
     execute(cells[3])
     assert env["PROXY_DATA"].is_dir() and not calls
     env["stage_proxy_data"] = lambda *args: pytest.fail("Training tried to stage the data again")
