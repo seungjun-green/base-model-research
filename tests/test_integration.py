@@ -252,7 +252,7 @@ def test_actual_harness_evaluates_offline_task(monkeypatch, tiny_config, hp):
 
 def test_notebook_cells_are_valid_python_and_have_no_saved_outputs():
     notebooks = list(Path("notebooks").glob("*.ipynb"))
-    assert len(notebooks) == 13
+    assert len(notebooks) == 14
     for path in [*notebooks, Path("notebooks/local/01_prepare_data.ipynb")]:
         notebook = json.loads(path.read_text())
         if path.parent.name == "local":
@@ -509,7 +509,7 @@ def test_colab_uses_kernel_python_and_preserves_torch(tmp_path, monkeypatch, ben
     assert snapshot.read_text() == "torch==2.13.0\n" and not (tmp_path / "envs").exists()
 
 
-@pytest.mark.parametrize("family", ["standard", "modified"])
+@pytest.mark.parametrize("family", ["standard", "modified", "attention_ffn_alpha"])
 def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
     tmp_path, corpus, tiny_config, training_config, family, monkeypatch
 ):
@@ -523,7 +523,8 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
     cells = [c["source"] for c in json.loads(path.read_text())["cells"] if c["cell_type"] == "code"]
     assert 'drive.mount("/content/drive")' in cells[0]
     model = replace(tiny_config, family=ModelConfig.load(f"configs/models/{family}_proxy.yaml").family)
-    if family == "modified":
+    hub_proxy = family != "standard"
+    if hub_proxy:
         model = replace(model, n_layers=2, d_model=2, base_d_model=2)
     training = replace(training_config, tokens_per_parameter=20)
     config_dir = tmp_path / "configs"
@@ -542,6 +543,9 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
 
     calls = []
     standalone = runs.parent / "proxy_previous_attention_relu_with_alpha" / "trial_000"
+    if family == "attention_ffn_alpha":
+        assert 'EXPERIMENT = "attention_ffn_alpha_proxy_sweep"' in cells[0]
+        assert model.family == "previous_attention_and_ffn_with_alpha"
     if family == "modified":
         assert 'EXPERIMENT = "learned_alpha_no_relu_proxy_sweep"' in cells[0]
         assert model.family == "previous_attention_with_alpha"
@@ -561,7 +565,8 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
         assert data.is_relative_to(tmp_path / "runtime")
         cache = Path(command[command.index("--cache-dir") + 1]) if "--cache-dir" in command else None
         assert data != corpus and size == 2
-        assert cache == (env["DATA"] if family == "modified" else None)
+        assert cache == (env["DATA"] if hub_proxy else None)
+        assert Path(command[command.index("--model") + 1]).name == f"{family}_proxy.yaml"
         assert "--stop-after-updates" not in command and "--activation-checkpointing" not in command
         calls.append(data)
         assert "--reuse-trial-000" not in command
@@ -590,12 +595,13 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
         exec(compile(source, str(path), "exec"), env)  # noqa: S102 - generated notebook code
 
     execute(cells[1])
-    assert env["MICROBATCH_SIZE"] == (16 if family == "modified" else 4)
+    assert env["MICROBATCH_SIZE"] == (16 if hub_proxy else 4)
+    assert env["RUN_SMOKE"] == (family != "modified")
     assert env["RUN_FULL"] == (family == "modified")
     env.update(MICROBATCH_SIZE=2, RUN_FULL=True, RUN_SMOKE=True)
     # Skip checkout and pip installation, as Colab setup has its own test.
     execute(cells[2][cells[2].index("sys.path.insert(") :])
-    if family == "modified":
+    if hub_proxy:
         from unittest.mock import Mock
 
         import huggingface_hub
@@ -624,6 +630,12 @@ def test_proxy_notebook_smoke_finishes_one_trial_and_full_skips_it(
     assert run["data_fingerprint"] == TokenCorpus(corpus, "train").fingerprint
     metrics = [json.loads(line) for line in (first_trial / "metrics.jsonl").read_text().splitlines()]
     assert sum("validation_loss" in row for row in metrics) == 20
+    if family == "attention_ffn_alpha":
+        assert run["model"]["family"] == model.family and family_runs.name == model.family
+        for row in metrics:
+            if "validation_loss" in row:
+                assert row["alpha_by_layer"].keys() == row["ffn_alpha_by_layer"].keys() == {"2"}
+        assert metrics[-1]["alpha_by_layer"]["2"] != metrics[-1]["ffn_alpha_by_layer"]["2"]
     if family == "modified":
         assert all("alpha_by_layer" in row for row in metrics if "validation_loss" in row)
         assert run["selection"] is None and run["model"]["family"] == "previous_attention_with_alpha"

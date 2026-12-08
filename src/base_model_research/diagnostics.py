@@ -14,6 +14,7 @@ DEFAULT_HP = Hyperparameters(0.001, 1.0, 1.0, 1.0, 1.0)
 EXPECTED_COUNTS = {
     "standard_proxy": 13_326_336,
     "modified_proxy": 13_326_363,
+    "attention_ffn_alpha_proxy": 13_326_390,
     "standard_main": 157_814_784,
     "modified_main": 158_395_392,
 }

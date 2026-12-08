@@ -10,7 +10,12 @@ DEFAULT_TOKENIZER = "TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T"
 TINYLLAMA_VOCAB_SIZE = 32_000
 DEFAULT_TRAINING_TARGETS = 3_167_907_840  # 20 targets per parameter in the largest main model.
 GATE_VARIANTS = ("add_previous", "scale_previous", "multiply_previous")
-LEARNED_ALPHA_FAMILIES = ("previous_attention_relu_with_alpha", "previous_attention_with_alpha")
+ATTENTION_FFN_ALPHA_FAMILY = "previous_attention_and_ffn_with_alpha"
+LEARNED_ALPHA_FAMILIES = (
+    "previous_attention_relu_with_alpha",
+    "previous_attention_with_alpha",
+    ATTENTION_FFN_ALPHA_FAMILY,
+)
 
 SHARED_TRAINING_FIELDS = (
     "context_length",

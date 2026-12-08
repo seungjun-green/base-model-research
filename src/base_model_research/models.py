@@ -10,7 +10,13 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from .config import GATE_VARIANTS, LEARNED_ALPHA_FAMILIES, Hyperparameters, ModelConfig
+from .config import (
+    ATTENTION_FFN_ALPHA_FAMILY,
+    GATE_VARIANTS,
+    LEARNED_ALPHA_FAMILIES,
+    Hyperparameters,
+    ModelConfig,
+)
 
 
 class RMSNorm(nn.Module):
@@ -109,8 +115,11 @@ class DecoderLayer(nn.Module):
             "previous_attention_relu_with_alpha",
         )
         self.previous_attention_alpha = None
+        self.previous_ffn_alpha = None
         if config.family in LEARNED_ALPHA_FAMILIES and layer_index > 0:
             self.previous_attention_alpha = nn.Parameter(torch.zeros(()))
+            if config.family == ATTENTION_FFN_ALPHA_FAMILY:
+                self.previous_ffn_alpha = nn.Parameter(torch.zeros(()))
         self.input_norm = RMSNorm(config.d_model, config.rms_norm_eps)
         self.post_attention_norm = RMSNorm(config.d_model, config.rms_norm_eps)
         self.attention = Attention(config, hp.attention_multiplier)
@@ -138,6 +147,8 @@ class DecoderLayer(nn.Module):
             result = ffn + self.ffn_gate(h, h if previous_ffn is None else previous_ffn)
         else:
             result = h + ffn
+            if self.previous_ffn_alpha is not None and previous_ffn is not None:
+                result = result + self.previous_ffn_alpha * previous_ffn
         # Preserve the autograd graph: the previous branch must not be detached.
         return result, attention, ffn
 

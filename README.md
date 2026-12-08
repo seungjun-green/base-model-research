@@ -37,6 +37,19 @@ the shared embedding/readout uses constant initialization variance and LR plus
 the readout's `1 / width_multiplier` factor. Attention scale is the selected
 multiplier divided by head dimension. No second manual readout division is added.
 
+## Proxy with learned weights on attention and FFN
+
+Layers 2–28 each learn two independent scalars. The attention residual is
+`h = x + current_attention + alpha_attn * previous_attention`. The FFN residual is
+`output = h + current_ffn + alpha_ffn * previous_ffn`, where `current_ffn = SwiGLU_FFN(RMSNorm(h))`.
+Both scalars start at zero. Layer 1 uses the standard block. This adds 54 parameters
+and gives each trial a budget of 266,527,800 training targets.
+
+Open the notebook on a RunPod GPU or in Colab. The default runs trial 000 at its full
+budget. Set `RUN_FULL = True` to run the shared 32 combinations. Results go under
+`runs/attention_ffn_alpha_proxy_sweep/proxy/previous_attention_and_ffn_with_alpha/`.
+[Notebook for RunPod](notebooks/03_attention_ffn_alpha_proxy_search.ipynb) · [Open in Colab](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/03_attention_ffn_alpha_proxy_search.ipynb)
+
 ## Start in Colab
 
 Open notebook 00, select the RTX PRO 6000 runtime, and run all cells. Approve the

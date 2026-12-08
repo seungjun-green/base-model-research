@@ -4,13 +4,18 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from base_model_research.config import DEFAULT_TRAINING_TARGETS, GATE_VARIANTS, ModelConfig
+from base_model_research.config import (
+    ATTENTION_FFN_ALPHA_FAMILY,
+    DEFAULT_TRAINING_TARGETS,
+    GATE_VARIANTS,
+    ModelConfig,
+)
 from base_model_research.diagnostics import check_parameter_counts
 from base_model_research.models import parameter_count
 from base_model_research.parameterization import build_model, make_optimizer
 
 
-def test_all_four_exact_parameter_counts():
+def test_exact_parameter_counts():
     counts = check_parameter_counts()
     standard = ModelConfig.load("configs/models/standard_proxy.yaml")
     assert standard.width_mult == 1 and standard.d_model == 144 and standard.vocab_size == 32_000
@@ -19,6 +24,10 @@ def test_all_four_exact_parameter_counts():
         standard, family="previous_attention_with_alpha"
     )
     assert counts["modified_proxy"]["parameters"] == counts["standard_proxy"]["parameters"] + 27
+    assert ModelConfig.load("configs/models/attention_ffn_alpha_proxy.yaml") == replace(
+        standard, family=ATTENTION_FFN_ALPHA_FAMILY
+    )
+    assert counts["attention_ffn_alpha_proxy"]["parameters"] == counts["standard_proxy"]["parameters"] + 54
     assert counts["standard_main"]["parameters"] == 157_814_784
     assert counts["modified_main"]["parameters"] == 158_395_392
     assert max(row["training_tokens"] for row in counts.values()) == DEFAULT_TRAINING_TARGETS
@@ -105,14 +114,45 @@ def test_previous_attention_alpha_is_a_trainable_scalar_on_only_the_previous_bra
     assert previous.grad.abs().sum() > 0
 
 
-def test_no_relu_proxy_matches_standard_at_zero_alpha(tiny_config, hp):
+@pytest.mark.parametrize("family", ["previous_attention_with_alpha", ATTENTION_FFN_ALPHA_FAMILY])
+def test_no_relu_proxy_matches_standard_at_zero_alpha(tiny_config, hp, family):
     cfg = replace(tiny_config, n_layers=3)
     torch.manual_seed(42)
     standard = build_model(cfg, hp)
     torch.manual_seed(42)
-    learned = build_model(replace(cfg, family="previous_attention_with_alpha"), hp)
+    learned = build_model(replace(cfg, family=family), hp)
     tokens = torch.tensor([[1, 4, 2, 7], [2, 5, 3, 6]])
     torch.testing.assert_close(learned(tokens), standard(tokens), rtol=0, atol=0)
+
+
+def test_attention_and_ffn_alphas_use_separate_previous_outputs(tiny_config, hp):
+    cfg = replace(tiny_config, family=ATTENTION_FFN_ALPHA_FAMILY, n_layers=3)
+    model = build_model(cfg, hp)
+    tokens = torch.tensor([[1, 4, 2, 7], [2, 5, 3, 6]])
+    x = model.embedding(tokens) * hp.embedding_multiplier
+    first, *later = model.layers
+    assert first.previous_attention_alpha is None and first.previous_ffn_alpha is None
+    scalars = [p for layer in later for p in (layer.previous_attention_alpha, layer.previous_ffn_alpha)]
+    assert len({id(p) for p in scalars}) == 4
+    assert all(p.shape == () and p.item() == 0.0 for p in scalars)
+
+    previous_a = previous_f = None
+    for index, layer in enumerate(model.layers):
+        current_a = layer.attention(layer.input_norm(x))
+        h = x + current_a
+        if index:
+            with torch.no_grad():
+                layer.previous_attention_alpha.fill_(-0.5 * index)
+                layer.previous_ffn_alpha.fill_(0.25 * index)
+            h = h - 0.5 * index * previous_a
+        current_f = layer.ffn(layer.post_attention_norm(h))
+        x = h + current_f
+        if index:
+            x = x + 0.25 * index * previous_f
+        previous_a, previous_f = current_a, current_f
+    torch.testing.assert_close(model.hidden_states(tokens), model.final_norm(x))
+    model(tokens).square().sum().backward()
+    assert all(p.grad is not None and p.grad.abs() > 0 for p in scalars)
 
 
 def test_previous_block_branch_is_differentiable(tiny_config, hp):

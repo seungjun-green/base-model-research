@@ -389,22 +389,55 @@ write_notebook(
     {"colab": {"name": "01_upload_data_to_hf.ipynb"}},
 )
 
-for family, number in (("standard", "02"), ("modified", "03")):
-    learned_alpha = family == "modified"
-    architecture = (
-        "Modified 13.3M proxy · learned previous attention without ReLU"
-        if learned_alpha
-        else "Standard 13.3M proxy"
-    )
-    experiment = "learned_alpha_no_relu_proxy_sweep" if learned_alpha else "standard_vs_gated_160m_tinyllama"
+for family, number, model_family, experiment, architecture in (
+    ("standard", "02", "standard", "standard_vs_gated_160m_tinyllama", "Standard 13.3M proxy"),
+    (
+        "modified",
+        "03",
+        "previous_attention_with_alpha",
+        "learned_alpha_no_relu_proxy_sweep",
+        "Modified 13.3M proxy · learned previous attention without ReLU",
+    ),
+    (
+        "attention_ffn_alpha",
+        "03",
+        "previous_attention_and_ffn_with_alpha",
+        "attention_ffn_alpha_proxy_sweep",
+        "13.3M proxy · learned previous attention and FFN outputs without ReLU",
+    ),
+):
+    hub_proxy = family != "standard"
     introduction = []
     data_header = "# Copy proxy data from Google Drive to /content"
     data_call = 'stage_proxy_data(SAVED_DATA, DATA, proxy_training_targets(REPO, "standard"))'
     cache_option = ""
-    if learned_alpha:
+    if hub_proxy:
         data_header = "# Download proxy shards from Hugging Face\n" + HF_ACCOUNT + "\n"
-        data_call = 'download_proxy_data(api, repo_id, DATA, proxy_training_targets(REPO, "modified"))'
+        data_call = f'download_proxy_data(api, repo_id, DATA, proxy_training_targets(REPO, "{family}"))'
         cache_option = '"--cache-dir", str(DATA), '
+    if family == "attention_ffn_alpha":
+        introduction.append(
+            markdown("""
+            Layers 2–28 each learn **two independent scalars**, both initialized to zero.
+
+            ```python
+            current_attention = Attention(RMSNorm(x))
+            h = x + current_attention + alpha_attn * previous_attention
+            current_ffn = SwiGLU_FFN(RMSNorm(h))
+            output = h + current_ffn + alpha_ffn * previous_ffn
+            ```
+
+            Layer 1 uses ordinary residual additions. Each subsequent layer receives the preceding
+            layer's projected attention output and down-projected FFN output. The two residual sums use no ReLU.
+            The proxy has 13,326,390 parameters. Each trial trains on 266,527,800 TinyLlama targets (20 per parameter).
+
+            **Run all** initially trains trial 000. Set `RUN_FULL = True` for the same 32 settings as the
+            standard and attention-only sweeps. A completed trial 000 is reused within this sweep.
+            At each of 20 validations, `metrics.jsonl` records the loss, `alpha_by_layer` (attention),
+            and `ffn_alpha_by_layer` (FFN). The full sweep also writes `results.csv` and `best_hparams.json`.
+        """)
+        )
+    elif family == "modified":
         introduction.append(
             markdown("""
             Each layer computes `h = x + current_attention + alpha * previous_attention`.
@@ -425,7 +458,7 @@ for family, number in (("standard", "02"), ("modified", "03")):
                 + "\n"
                 + textwrap.dedent(f"""
             model_family = ModelConfig.load(REPO / "configs/models/{family}_proxy.yaml").family
-            if model_family != "{"previous_attention_with_alpha" if learned_alpha else "standard"}":
+            if model_family != "{model_family}":
                 raise ValueError("This experiment is pinned to a different architecture. "
                                  "Set EXPERIMENT to '{experiment}' and rerun setup.")
             PROXY_DATA = {data_call}
@@ -468,12 +501,12 @@ for family, number in (("standard", "02"), ("modified", "03")):
         """),
         ],
         experiment=experiment,
-        hub_proxy=learned_alpha,
+        hub_proxy=hub_proxy,
         proxy_controls=code(f"""
             # Run controls
-            MICROBATCH_SIZE = {16 if learned_alpha else 4}  # Sequences per GPU microbatch. Choose a divisor of 128.
-            RUN_SMOKE = {not learned_alpha}
-            RUN_FULL = {learned_alpha}
+            MICROBATCH_SIZE = {16 if hub_proxy else 4}  # Sequences per GPU microbatch. Choose a divisor of 128.
+            RUN_SMOKE = {family != "modified"}
+            RUN_FULL = {family == "modified"}
             # RUN_SMOKE trains one full trial (~267M tokens, 20 validations).
             # RUN_FULL runs the 32-trial search and skips completed trials, including trial 000.
         """),

@@ -6,6 +6,8 @@ This document captures the agreed experiment design. Codebase implementation beg
 
 ## 1. Research objective
 
+The new proxy tests reuse on **both** residuals. For layers 2–28 it adds `alpha_attn * previous_attention` to the attention sum and `alpha_ffn * previous_ffn` to the FFN sum. The two weights are independently trained scalars initialized at zero. Layer 1 uses ordinary residuals. This 13,326,390-parameter proxy has its own 32-trial sweep on the same hyperparameter list. [Attention and FFN sweep notebook](notebooks/03_attention_ffn_alpha_proxy_search.ipynb)
+
 Compare two model families trained from scratch:
 
 1. **Standard:** a Qwen3-style decoder with its ordinary residual connections, trained using μP.

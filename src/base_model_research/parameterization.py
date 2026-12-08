@@ -25,7 +25,7 @@ def build_model(config, hp, device="cpu", initialize=True):
     register_shapes(model)
     if initialize:
         for name, parameter in model.named_parameters():
-            if name.endswith(".previous_attention_alpha"):
+            if name.endswith((".previous_attention_alpha", ".previous_ffn_alpha")):
                 torch.nn.init.zeros_(parameter)
             elif parameter.ndim == 1:
                 torch.nn.init.ones_(parameter)

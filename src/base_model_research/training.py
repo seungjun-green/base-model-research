@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .config import LEARNED_ALPHA_FAMILIES, dump_json, json_fingerprint
+from .config import ATTENTION_FFN_ALPHA_FAMILY, LEARNED_ALPHA_FAMILIES, dump_json, json_fingerprint
 from .data import TokenCorpus
 from .gate_gradients import GateGradientLog
 from .models import parameter_count
@@ -395,6 +395,12 @@ def _train_locked(
                         for number, layer in enumerate(model.layers, start=1)
                         if layer.previous_attention_alpha is not None
                     }
+                    if model_config.family == ATTENTION_FFN_ALPHA_FAMILY:
+                        metrics["ffn_alpha_by_layer"] = {
+                            str(number): layer.previous_ffn_alpha.item()
+                            for number, layer in enumerate(model.layers, start=1)
+                            if layer.previous_ffn_alpha is not None
+                        }
             if step % config.log_interval == 0 or consumed == budget or "validation_loss" in metrics:
                 with metrics_path.open("a") as stream:
                     stream.write(json.dumps(metrics, allow_nan=False) + "\n")
