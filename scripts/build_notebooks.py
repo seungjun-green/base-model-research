@@ -389,24 +389,16 @@ write_notebook(
     {"colab": {"name": "01_upload_data_to_hf.ipynb"}},
 )
 
-for family, number, model_family, experiment, architecture in (
-    ("standard", "02", "standard", "standard_vs_gated_160m_tinyllama", "Standard 13.3M proxy"),
-    (
-        "modified",
-        "03",
-        "previous_attention_with_alpha",
-        "learned_alpha_no_relu_proxy_sweep",
-        "Modified 13.3M proxy · learned previous attention without ReLU",
-    ),
-    (
-        "attention_ffn_alpha",
-        "03",
-        "previous_attention_and_ffn_with_alpha",
-        "attention_ffn_alpha_proxy_sweep",
-        "13.3M proxy · learned previous attention and FFN outputs without ReLU",
-    ),
-):
-    hub_proxy = family != "standard"
+
+def proxy_search_notebook(family, number, model_family, experiment, architecture, *, followup=None):
+    hub_proxy = family != "standard" or followup is not None
+    filename = f"{number}_{family}_proxy_search.ipynb"
+    trial_set = "32 shared trials"
+    count = 32
+    first_id = "trial_000"
+    first_label = "trial 000"
+    trial_args = ""
+    full_by_default = family == "modified" or followup is not None
     introduction = []
     data_header = "# Copy proxy data from Google Drive to /content"
     data_call = 'stage_proxy_data(SAVED_DATA, DATA, proxy_training_targets(REPO, "standard"))'
@@ -415,7 +407,47 @@ for family, number, model_family, experiment, architecture in (
         data_header = "# Download proxy shards from Hugging Face\n" + HF_ACCOUNT + "\n"
         data_call = f'download_proxy_data(api, repo_id, DATA, proxy_training_targets(REPO, "{family}"))'
         cache_option = '"--cache-dir", str(DATA), '
-    if family == "attention_ffn_alpha":
+    if followup:
+        manifest_path = f"experiments/{followup}_followup.json"
+        manifest = json.loads((ROOT / manifest_path).read_text())
+        if manifest["family"] != model_family:
+            raise ValueError(f"{manifest_path} belongs to a different model family")
+        trials = manifest["trials"]
+        count = len(trials)
+        first_id = first_label = trials[0]["id"]
+        trial_set = f"{count} follow-up trials"
+        filename = f"{number}_{followup}_proxy_followup.ipynb"
+        trial_args = f'"--trials", str(REPO / "{manifest_path}"), '
+        table = ["| Trial | Based on | Changed setting | New value |", "|---|---|---|---:|"]
+        for trial in trials:
+            key = trial["changed_parameter"]
+            value = trial["hyperparameters"][key]
+            table.append(f"| {trial['id']} | {trial['parent_trial']} | `{key}` | {value} |")
+        if followup == "standard":
+            rationale = (
+                "Standard’s best trial was `trial_004` (validation loss 4.4548), ahead of "
+                "`trial_006` (4.6281) and `trial_008` (4.6696). Six trials refine the winner. "
+                "The other two try a new learning rate for each runner-up."
+            )
+        else:
+            rationale = (
+                "Modified2’s three best trials were within 0.008 validation loss of each other. "
+                "Three candidates refine `trial_031` (4.5635), three refine `trial_006` (4.5691), "
+                "and two refine `trial_023` (4.5710)."
+            )
+        introduction.append(
+            markdown(
+                rationale
+                + "\n\nEach new trial inherits four exact settings from the named trial in this architecture’s "
+                "original sweep and changes the fifth. All trials train from scratch on 20 tokens per parameter "
+                "with seed 42 and 20 validations.\n\n"
+                + "\n".join(table)
+                + "\n\nRun All trains the eight trials. Rerunning skips finished trials in this experiment. "
+                "The winner is the lowest final validation loss among these eight. "
+                "See `results.csv` and `best_hparams.json` in the printed sweep folder."
+            )
+        )
+    elif family == "attention_ffn_alpha":
         introduction.append(
             markdown("""
             Layers 2–28 each learn **two independent scalars**, both initialized to zero.
@@ -449,8 +481,8 @@ for family, number, model_family, experiment, architecture in (
         """)
         )
     notebook(
-        f"{number}_{family}_proxy_search.ipynb",
-        f"{architecture}: 32 shared trials",
+        filename,
+        f"{architecture}: {trial_set}",
         [
             *introduction,
             code(
@@ -474,25 +506,25 @@ for family, number, model_family, experiment, architecture in (
                 options = ["--end", 1] if first_only else []
                 print("Starting the {family} proxy trainer…", flush=True)
                 run_with_progress([sys.executable, "-u", "-m", "base_model_research.cli", "sweep",
-                                   *sweep_args, {cache_option}*map(str, options)], cwd=REPO)
+                                   *sweep_args, {cache_option}{trial_args}*map(str, options)], cwd=REPO)
         """),
-            code("""
-            # Smoke run · train trial 000 on 20 tokens per parameter
+            code(f"""
+            # Smoke run · train {first_label} on 20 tokens per parameter
             if RUN_SMOKE:
                 run_proxy(first_only=True)
-                result = json.loads((FAMILY_RUNS / "trial_000" / "result.json").read_text())
-                print(f"Trial 000 is {result['status']} at step {result['step']}.")
+                result = json.loads((FAMILY_RUNS / "{first_id}" / "result.json").read_text())
+                print(f"{first_label.capitalize()} is {{result['status']}} at step {{result['step']}}.")
             else:
                 print("Smoke run disabled.")
         """),
-            code("""
-            # Full run · all 32 trials
+            code(f"""
+            # Full run · all {count} trials
             if RUN_FULL:
                 run_proxy()
                 winner = FAMILY_RUNS / "best_hparams.json"
                 if winner.exists():
                     best = json.loads(winner.read_text())
-                    print(f"Winner: {best['trial_id']} · validation loss {best['validation_loss']:.4f}")
+                    print(f"Winner: {{best['trial_id']}} · validation loss {{best['validation_loss']:.4f}}")
                     print(best["hyperparameters"])
                 else:
                     print("No winner yet. See", FAMILY_RUNS / "results.csv")
@@ -505,12 +537,44 @@ for family, number, model_family, experiment, architecture in (
         proxy_controls=code(f"""
             # Run controls
             MICROBATCH_SIZE = {16 if hub_proxy else 4}  # Sequences per GPU microbatch. Choose a divisor of 128.
-            RUN_SMOKE = {family != "modified"}
-            RUN_FULL = {family == "modified"}
+            RUN_SMOKE = {not full_by_default}
+            RUN_FULL = {full_by_default}
             # RUN_SMOKE trains one full trial (~267M tokens, 20 validations).
-            # RUN_FULL runs the 32-trial search and skips completed trials, including trial 000.
+            # RUN_FULL runs the {count}-trial search and skips completed trials, including {first_label}.
         """),
     )
+
+
+for sweep_spec in (
+    ("standard", "02", "standard", "standard_vs_gated_160m_tinyllama", "Standard 13.3M proxy"),
+    (
+        "modified",
+        "03",
+        "previous_attention_with_alpha",
+        "learned_alpha_no_relu_proxy_sweep",
+        "Modified 13.3M proxy · learned previous attention without ReLU",
+    ),
+    (
+        "attention_ffn_alpha",
+        "03",
+        "previous_attention_and_ffn_with_alpha",
+        "attention_ffn_alpha_proxy_sweep",
+        "13.3M proxy · learned previous attention and FFN outputs without ReLU",
+    ),
+):
+    proxy_search_notebook(*sweep_spec)
+
+proxy_search_notebook(
+    "standard", "02", "standard", "standard_proxy_followup_8", "Standard 13.3M proxy", followup="standard"
+)
+proxy_search_notebook(
+    "attention_ffn_alpha",
+    "03",
+    "previous_attention_and_ffn_with_alpha",
+    "modified2_proxy_followup_8",
+    "Modified2 · independent attention and FFN weights without ReLU",
+    followup="modified2",
+)
 
 notebook(
     "compare_gate_variants.ipynb",

@@ -1,0 +1,104 @@
+{
+  "family": "previous_attention_and_ffn_with_alpha",
+  "fingerprint": "19aacfe579204de685cdd61ae51f38fac4d4dc92b56d6413731f16b8fd183928",
+  "format_version": 1,
+  "source_manifest_fingerprint": "5f98c271e58bfcd4a97298ada497c7e84af801dc20771f5ad2f35967f8dd2dcb",
+  "trials": [
+    {
+      "changed_parameter": "learning_rate",
+      "hyperparameters": {
+        "attention_multiplier": 2.1061233997088857,
+        "embedding_multiplier": 2.083748352112704,
+        "init_multiplier": 0.3651468577334505,
+        "learning_rate": 0.008,
+        "output_multiplier": 1.8764143734832295
+      },
+      "id": "M1",
+      "parent_trial": "trial_031"
+    },
+    {
+      "changed_parameter": "learning_rate",
+      "hyperparameters": {
+        "attention_multiplier": 2.1061233997088857,
+        "embedding_multiplier": 2.083748352112704,
+        "init_multiplier": 0.3651468577334505,
+        "learning_rate": 0.0135,
+        "output_multiplier": 1.8764143734832295
+      },
+      "id": "M2",
+      "parent_trial": "trial_031"
+    },
+    {
+      "changed_parameter": "embedding_multiplier",
+      "hyperparameters": {
+        "attention_multiplier": 2.1061233997088857,
+        "embedding_multiplier": 2.8,
+        "init_multiplier": 0.3651468577334505,
+        "learning_rate": 0.010392505885279636,
+        "output_multiplier": 1.8764143734832295
+      },
+      "id": "M3",
+      "parent_trial": "trial_031"
+    },
+    {
+      "changed_parameter": "learning_rate",
+      "hyperparameters": {
+        "attention_multiplier": 0.9190550886357959,
+        "embedding_multiplier": 0.44838462907863524,
+        "init_multiplier": 8.610323423725239,
+        "learning_rate": 0.013,
+        "output_multiplier": 0.6982612531110706
+      },
+      "id": "M4",
+      "parent_trial": "trial_006"
+    },
+    {
+      "changed_parameter": "learning_rate",
+      "hyperparameters": {
+        "attention_multiplier": 0.9190550886357959,
+        "embedding_multiplier": 0.44838462907863524,
+        "init_multiplier": 8.610323423725239,
+        "learning_rate": 0.021,
+        "output_multiplier": 0.6982612531110706
+      },
+      "id": "M5",
+      "parent_trial": "trial_006"
+    },
+    {
+      "changed_parameter": "output_multiplier",
+      "hyperparameters": {
+        "attention_multiplier": 0.9190550886357959,
+        "embedding_multiplier": 0.44838462907863524,
+        "init_multiplier": 8.610323423725239,
+        "learning_rate": 0.017150882346504807,
+        "output_multiplier": 0.95
+      },
+      "id": "M6",
+      "parent_trial": "trial_006"
+    },
+    {
+      "changed_parameter": "learning_rate",
+      "hyperparameters": {
+        "attention_multiplier": 1.4232956402659491,
+        "embedding_multiplier": 2.747425418417031,
+        "init_multiplier": 3.2888120853467466,
+        "learning_rate": 0.028,
+        "output_multiplier": 0.8283843246495498
+      },
+      "id": "M7",
+      "parent_trial": "trial_023"
+    },
+    {
+      "changed_parameter": "attention_multiplier",
+      "hyperparameters": {
+        "attention_multiplier": 1.85,
+        "embedding_multiplier": 2.747425418417031,
+        "init_multiplier": 3.2888120853467466,
+        "learning_rate": 0.03714008148792371,
+        "output_multiplier": 0.8283843246495498
+      },
+      "id": "M8",
+      "parent_trial": "trial_023"
+    }
+  ]
+}
