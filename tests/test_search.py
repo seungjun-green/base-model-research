@@ -45,7 +45,7 @@ def test_followup_notebooks_launch_their_own_eight_new_trials(tmp_path):
         family = ModelConfig.load(repo / "configs" / "models" / f"{config}_proxy.yaml").family
         launch = Mock()
         env = {
-            "REPO": repo,
+            "REPO": tmp_path / "checkout_without_followup_manifests",
             "RUNS": tmp_path / name,
             "DATA": tmp_path,
             "PROXY_DATA": tmp_path,
@@ -62,7 +62,10 @@ def test_followup_notebooks_launch_their_own_eight_new_trials(tmp_path):
         launch.assert_called_once()
         (command,) = launch.call_args.args
         assert "--end" not in command and command[command.index("--model") + 1] == config
-        manifest = load_trials(command[command.index("--trials") + 1])
+        manifest_path = Path(command[command.index("--trials") + 1])
+        assert manifest_path.parent == env["RUNS"]
+        manifest = load_trials(manifest_path)
+        assert manifest == load_trials(repo / "experiments" / f"{name}_followup.json")
         assert manifest["source_manifest_fingerprint"] == old["fingerprint"]
         assert manifest["family"] == family
         assert [trial["id"] for trial in manifest["trials"]] == [f"{prefix}{i}" for i in range(1, 9)]

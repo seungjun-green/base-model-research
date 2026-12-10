@@ -3,6 +3,7 @@
 import json
 import textwrap
 from pathlib import Path
+from pprint import pformat
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -400,6 +401,7 @@ def proxy_search_notebook(family, number, model_family, experiment, architecture
     trial_args = ""
     full_by_default = family == "modified" or followup is not None
     introduction = []
+    trial_cells = []
     data_header = "# Copy proxy data from Google Drive to /content"
     data_call = 'stage_proxy_data(SAVED_DATA, DATA, proxy_training_targets(REPO, "standard"))'
     cache_option = ""
@@ -417,7 +419,18 @@ def proxy_search_notebook(family, number, model_family, experiment, architecture
         first_id = first_label = trials[0]["id"]
         trial_set = f"{count} follow-up trials"
         filename = f"{number}_{followup}_proxy_followup.ipynb"
-        trial_args = f'"--trials", str(REPO / "{manifest_path}"), '
+        trial_args = '"--trials", str(TRIALS_FILE), '
+        trial_cells.append(
+            code(
+                "# This notebook carries its own eight settings for upload to RunPod or Colab.\n"
+                "from base_model_research.config import dump_json\n"
+                "from base_model_research.storage import run_lock\n\n"
+                f"TRIALS_FILE = RUNS / '{followup}_followup.json'\n"
+                f"trial_manifest = {pformat(manifest, width=100, sort_dicts=False)}\n"
+                "with run_lock(RUNS, blocking=True):\n"
+                "    dump_json(TRIALS_FILE, trial_manifest)"
+            )
+        )
         table = ["| Trial | Based on | Changed setting | New value |", "|---|---|---|---:|"]
         for trial in trials:
             key = trial["changed_parameter"]
@@ -497,6 +510,7 @@ def proxy_search_notebook(family, number, model_family, experiment, architecture
             print(f"Proxy data ready at {{PROXY_DATA}}.")
         """).lstrip()
             ),
+            *trial_cells,
             code(f"""
             FAMILY_RUNS = RUNS / "proxy" / model_family
             print("Sweep results:", FAMILY_RUNS)
