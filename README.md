@@ -3,7 +3,7 @@
 The PyTorch proxy experiments compare a standard Qwen3-style decoder with a
 decoder that learns how much previous-layer attention to add to the residual stream.
 Both train from scratch with μP on the same 32 hyperparameter combinations.
-The [original experiment outline](PROJECT_OUTLINE.md) describes the earlier GELU-gated architecture.
+The [project outline](PROJECT_OUTLINE.md) gives the decoder equations and the proposed main-model comparison.
 
 ## Models and protocol
 
@@ -12,7 +12,7 @@ The [original experiment outline](PROJECT_OUTLINE.md) describes the earlier GELU
 | Standard proxy | 13,326,336 | 266,526,720 |
 | Modified proxy (learned alpha) | 13,326,363 | 266,527,260 |
 | Standard main | 157,814,784 | 3,156,295,680 |
-| Modified main (original GELU gates) | 158,395,392 | 3,167,907,840 |
+| Legacy modified main (GELU gates, notebook 05) | 158,395,392 | 3,167,907,840 |
 
 All four models use the 32,000-token [TinyLlama tokenizer](https://huggingface.co/TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T).
 Regenerate FineWeb-Edu with notebook 01 for this experiment. Earlier Qwen-tokenized shards
@@ -20,8 +20,15 @@ and checkpoints belong to the original experiment.
 All models have 28 layers, tied embeddings, QK normalization, RoPE, and SwiGLU.
 Attention projections use explicit head dimensions; query heads × head dimension
 does not have to equal hidden width. The modified proxy uses the standard proxy's
-dimensions. Its attention update is `h = x + current_attention + alpha * previous_attention`.
-Each of layers 2–28 learns one zero-initialized scalar. Layer 1 uses `h = x + current_attention`.
+dimensions. The standard attention update is `h = x + current_attention`.
+The modified proxy adds `alpha * previous_attention` to that sum, using the
+preceding layer's projected attention output. Layers 2–28 each learn one
+zero-initialized scalar. Layer 1 uses the standard update. Both proxies pass
+the sum directly to `output = h + SwiGLU_FFN(RMSNorm(h))` with no ReLU on the sum.
+
+Both 32-trial sweeps are complete. The best final validation losses were **4.4548**
+for the standard proxy (trial 004) and **4.4732** for the modified proxy (trial 031).
+[Standard results](results/proxy/standard/results.csv) · [Modified results](results/proxy/modified/results.csv)
 
 Shared defaults: seed 42, context 2048, global batch 128, Adam betas (0.9, 0.95),
 epsilon 1e-8, zero weight decay, global gradient clipping 1.0, BF16 autocast with
@@ -69,7 +76,7 @@ To test the three alternative gates on the settings that caused the original gat
 open the [gate comparison notebook in Colab](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/compare_gate_variants.ipynb).
 It runs trial 000 once per architecture and saves the failure step or final validation loss to Drive.
 
-To run trial 000 on the modified proxy with a direct residual and a bounded gate, open the
+To reproduce the earlier trial 000 diagnostic with a direct residual and a bounded gate, open the
 [residual + tanh proxy notebook in Colab](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/trial_000_residual_tanh_proxy.ipynb).
 It saves pre-clipping gradient RMS for all 112 gate matrices at every optimizer update and plots the 20 held-out validation losses.
 
@@ -129,6 +136,11 @@ Rerun notebook 01 after an interruption. It reuses a completed corpus, retries
 tokenization from the beginning if necessary, and resumes a partial Drive copy.
 
 ## Main training
+
+Notebook 04 trains the standard main model. Notebook 05 and the second command
+below train the legacy GELU-gated model with its own proxy winner. Scaling the
+current learned-alpha proxy requires a matching main configuration and its
+trial 031 winner. [Proposed main model](PROJECT_OUTLINE.md#2-model-configurations)
 
 ```bash
 bmr train --model configs/models/standard_main.yaml \

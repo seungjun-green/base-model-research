@@ -1,119 +1,47 @@
 # Base Model Architecture Research Project
 
-Updated: 2026-11-22 (Asia/Seoul)
-
-This document captures the agreed experiment design. Codebase implementation began on 2026-11-12; full experiment training has not begun.
+Updated December 8, 2026. Both 32-trial proxy sweeps are complete. [Experiment progress and saved results](progress.md)
 
 ## 1. Research objective
 
 The new proxy tests reuse on **both** residuals. For layers 2–28 it adds `alpha_attn * previous_attention` to the attention sum and `alpha_ffn * previous_ffn` to the FFN sum. The two weights are independently trained scalars initialized at zero. Layer 1 uses ordinary residuals. This 13,326,390-parameter proxy has its own 32-trial sweep on the same hyperparameter list. [Attention and FFN sweep notebook](notebooks/03_attention_ffn_alpha_proxy_search.ipynb)
 
-Compare two model families trained from scratch:
+In the completed attention-only comparison, the standard proxy used its ordinary attention residual. The modified proxy added the preceding layer’s attention output to that sum, weighted by one learned scalar per layer. Both used the same SwiGLU FFN residual. The tables below describe that comparison.
 
-1. **Standard:** a Qwen3-style decoder with its ordinary residual connections, trained using μP.
-2. **Modified:** a Qwen3-style decoder with gated connections using the previous layer's attention and FFN outputs, also trained using μP.
-
-Tune each family independently on a small proxy, transfer its winning hyperparameters to its approximately 160M main model, and compare benchmark results. Include several existing pretrained base models as references.
+Compare the two families on the same 32 hyperparameter combinations, then transfer each winner to a matching main model with μP. The standard main model is configured. The learned-alpha main model below is the proposed scale-up. Notebook 05 still runs the earlier GELU-gated model and requires a winner from that family. [Notebook 05](notebooks/05_train_modified_main.ipynb) · [Current main config](configs/models/modified_main.yaml)
 
 ## 2. Model configurations
 
-| Setting | Standard proxy | Modified proxy | Standard main | Modified main |
+| Setting | Standard proxy | Modified proxy | Standard main | Modified main (proposed) |
 |---|---:|---:|---:|---:|
 | Decoder layers | 28 | 28 | 28 | 28 |
-| Hidden width (`d_model`) | 144 | 144 | 576 | 576 |
-| Query heads | 16 | 12 | 16 | 12 |
-| KV heads | 8 | 6 | 8 | 6 |
+| Hidden width | 144 | 144 | 576 | 576 |
+| Query heads | 16 | 16 | 16 | 16 |
+| KV heads | 8 | 8 | 8 | 8 |
 | Head dimension | 18 | 18 | 72 | 72 |
-| FFN intermediate dimension | 432 | 315 | 1728 | 1260 |
+| FFN intermediate dimension | 432 | 432 | 1,728 | 1,728 |
 | Vocabulary size | 32,000 | 32,000 | 32,000 | 32,000 |
-| Total unique parameters | 13,326,336 | 13,362,624 | 157,814,784 | 158,395,392 |
-| Approximate size | 13.33M | 13.36M | 157.81M | 158.40M |
+| Learned previous-attention scalars | 0 | 27 | 0 | 27 |
+| Total unique parameters | 13,326,336 | 13,326,363 | 157,814,784 | 157,814,811 |
 
-The standard main model is a narrower version of the [Qwen3-0.6B-Base architecture configuration](https://huggingface.co/Qwen/Qwen3-0.6B-Base/blob/main/config.json), with a 32,000-entry TinyLlama vocabulary and μP training.
+The standard main model adapts Qwen3 to a 32,000-entry TinyLlama vocabulary. Both proxy families use causal grouped-query attention, pre-norm RMSNorm, QK normalization, RoPE, a SwiGLU FFN, and tied input/output embeddings. Scaling from proxy to main multiplies the hidden width, head dimension, and FFN width by four. Depth and head counts stay fixed. [Qwen3 reference configuration](https://huggingface.co/Qwen/Qwen3-0.6B-Base/blob/main/config.json)
 
-The modified family shrinks **both attention and FFN** to offset the gate parameters. The two main models differ in parameter count by approximately **0.37%**. Exact equality is unnecessary.
+## 3. Decoder block in the proxy comparison
 
-Retain Qwen3's causal grouped-query attention, pre-norm RMSNorm, QK normalization, RoPE, SwiGLU FFN, and tied input/output embeddings. The new gate linear layers have no biases.
+In the equations below, `x` is the current layer’s input. `previous_attention` is the preceding layer’s attention output **after its output projection and before residual addition**. The model passes that tensor directly to the next layer, preserving its gradients.
 
-Here, **width means the hidden dimension representing each token**, not total parameter count. Within each family, the proxy-to-main changes are:
+| Operation | Standard proxy | Modified proxy (`previous_attention_with_alpha`) |
+|---|---|---|
+| Current attention | `current_attention = Attention(RMSNorm(x))` | Same |
+| Attention residual, layer 1 | `h = x + current_attention` | Same |
+| Attention residual, layers 2–28 | `h = x + current_attention` | `h = x + current_attention + alpha * previous_attention` |
+| Block output, all layers | `output = h + SwiGLU_FFN(RMSNorm(h))` | Same |
 
-- Hidden width: 144 → 576 (**4×**).
-- Head dimension: 18 → 72 (**4×**).
-- FFN dimension: 432 → 1728 for standard; 315 → 1260 for modified (**4×**).
-- Layer count and head counts stay fixed within each family.
+Each layer from 2 through 28 learns its own scalar `alpha`, initialized to zero and shared across the batch, sequence positions, and hidden dimensions. The attention sum goes directly into the FFN’s RMSNorm without a ReLU. Layer 1 has no predecessor and therefore no alpha. The 27 scalars account for the entire parameter difference between the proxies. [Decoder implementation](src/base_model_research/models.py) · [Modified proxy config](configs/models/modified_proxy.yaml)
 
-## 3. Modified architecture
+### Earlier architecture experiments
 
-### 3.1 Gate inputs: the important distinction
-
-At decoder layer `l`, define:
-
-| Symbol | Meaning |
-|---|---|
-| `x_l` | Current layer's residual-stream input **before the RMSNorm preceding attention** |
-| `a_l` | Current attention block's output **after its output projection, before residual addition** |
-| `h_l` | Current layer's residual-stream input **before the RMSNorm preceding the FFN** |
-| `f_l` | Current FFN block's output **after its down projection, before residual addition** |
-
-Each gate combines a **current pre-norm input** with a **previous layer's block output**. The previous-layer branch uses the block output, not the previous pre-norm input.
-
-### 3.2 Gate equations and decoder updates
-
-For the attention connection:
-
-$$
-g_l^{\mathrm{attn}}
-=\operatorname{GELU}(W_{l,1}^{\mathrm{attn}}x_l)
-\odot(W_{l,2}^{\mathrm{attn}}a_{l-1})
-$$
-
-For the FFN connection:
-
-$$
-g_l^{\mathrm{ffn}}
-=\operatorname{GELU}(W_{l,1}^{\mathrm{ffn}}h_l)
-\odot(W_{l,2}^{\mathrm{ffn}}f_{l-1})
-$$
-
-The gated term replaces the ordinary identity residual term at each addition:
-
-$$
-a_l=\operatorname{Attn}(\operatorname{RMSNorm}(x_l))
-$$
-
-$$
-h_l=a_l+g_l^{\mathrm{attn}}
-$$
-
-$$
-f_l=\operatorname{FFN}(\operatorname{RMSNorm}(h_l))
-$$
-
-$$
-x_{l+1}=f_l+g_l^{\mathrm{ffn}}
-$$
-
-The multiplication between gate branches is elementwise. The gate activation is **GELU**, inspired by GEGLU. The FFN itself retains Qwen3's **SwiGLU** activation structure.
-
-### 3.3 First decoder layer
-
-There is no previous decoder layer. Use the corresponding current pre-norm input on both branches:
-
-- Attention gate: use `x_1` in place of `a_0`.
-- FFN gate: use `h_1` in place of `f_0`.
-
-The two branches still have separate weight matrices.
-
-### 3.4 Shapes and added parameters
-
-There are **four independent new matrices per decoder layer**, two for attention and two for FFN. They are independent across layers and have no biases.
-
-| Model | Shape of each new matrix | Added gate parameters across 28 layers |
-|---|---|---:|
-| Modified proxy | 144 × 144 | 2,322,432 |
-| Modified main | 576 × 576 | 37,158,912 |
-
-The attention block's final output has shape `(batch, sequence_length, d_model)` after the output projection, even with the modified head counts. At the main model's training context length, that is `(batch, 2048, 576)`. FFN outputs and gate outputs have the same shape.
+The earlier ReLU variant applied `ReLU(x + current_attention + alpha * previous_attention)`. The original GELU-gated design replaced both identity residuals with learned products. Its attention gate multiplied two projections elementwise, `GELU(W1(x)) ⊙ W2(previous_attention)`, with an analogous gate on the previous FFN output. It used four new matrices per layer and narrower attention and FFN projections. The main config still labeled `modified` implements this original design. [ReLU experiment notebook](notebooks/trial_000_previous_attention_relu_with_alpha_proxy.ipynb) · [Legacy main config](configs/models/modified_main.yaml)
 
 ## 4. Dataset and shared training settings
 
@@ -145,9 +73,9 @@ Use each model's actual parameter count, including the shared embedding matrix o
 | Model | Training tokens per run | Training runs |
 |---|---:|---:|
 | Standard proxy | 266,526,720 (~0.267B) | 32 |
-| Modified proxy | 267,252,480 (~0.267B) | 32 |
+| Modified proxy | 266,527,260 (~0.267B) | 32 |
 | Standard main | 3,156,295,680 (~3.156B) | 1 |
-| Modified main | 3,167,907,840 (~3.168B) | 1 |
+| Modified main (proposed) | 3,156,296,220 (~3.156B) | 1 |
 
 Total planned training runs: **64 proxy trials + 2 main runs = 66 runs**. Use the single fixed seed, 42.
 
@@ -219,11 +147,11 @@ Keep these settings fixed across trials and families. The base peak learning rat
 
 Transfer each proxy family's winning hyperparameters to its corresponding main model. Initialize fresh main-model weights; the transferred objects are the selected hyperparameter settings.
 
-The width multiplier is **576 / 144 = 4**, rather than the ratio of total parameter counts.
+The width multiplier is **576 / 144 = 4**. The learned-alpha proxy winner requires a main configuration from the same family.
 
 ### 9.1 Hidden weights
 
-Treat the new gate matrices as hidden weights, alongside the attention and FFN projection matrices. As their fan-in grows 4×:
+The attention and FFN projection matrices grow in width. At four times their proxy fan-in, μP scales these hidden weights as follows. Each previous-attention alpha remains a scalar at either width.
 
 | Quantity | Main-model setting relative to its proxy |
 |---|---|
@@ -260,9 +188,9 @@ Use cosine learning-rate decay. **Each run's schedule must span that run's compl
 | Model | Approximate optimizer updates, rounding up |
 |---|---:|
 | Standard proxy | 1,017 |
-| Modified proxy | 1,020 |
+| Modified proxy | 1,017 |
 | Standard main | 12,041 |
-| Modified main | 12,085 |
+| Modified main (proposed) | 12,041 |
 
 Recompute schedule duration for each model size. Preserve μP's parameter-group learning-rate ratios when applying the scheduler.
 
@@ -291,7 +219,7 @@ Compare these five models:
 | Model | Role |
 |---|---|
 | Our standard main model (~157.81M) | Trained baseline |
-| Our modified main model (~158.40M) | Trained architecture experiment |
+| Proposed modified main model (~157.81M) | Learned-alpha architecture comparison after training |
 | [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base) | Pretrained base reference |
 | [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) | Pretrained base reference |
 | [SmolLM2-360M](https://huggingface.co/HuggingFaceTB/SmolLM2-360M) | Pretrained base reference |
@@ -305,14 +233,14 @@ Use the rough estimate `training FLOPs ≈ 6 × parameters × training tokens`.
 | Group | Runs | Approximate total training FLOPs |
 |---|---:|---:|
 | Standard proxy | 32 | 0.68 EFLOPs |
-| Modified proxy | 32 | 0.69 EFLOPs |
+| Modified proxy | 32 | 0.68 EFLOPs |
 | Standard main | 1 | 2.99 EFLOPs |
-| Modified main | 1 | 3.01 EFLOPs |
-| **Total** | **66** | **7.37 EFLOPs** |
+| Modified main (proposed) | 1 | 2.99 EFLOPs |
+| **Total** | **66** | **7.34 EFLOPs** |
 
-Total: approximately **7.367 × 10^18 FLOPs**. This is a coarse estimate and excludes validation, additional attention costs, recomputation, and other overhead.
+Total: approximately **7.341 × 10^18 FLOPs**. This is a coarse estimate and excludes validation, additional attention costs, recomputation, and other overhead.
 
-Use notebook 00 to measure training throughput for each configuration on the RTX PRO 6000 and estimate runtime from its token budget.
+Notebook 00 profiles the four checked-in configs. Its modified-main timing applies to the original GELU-gated model.
 
 ## 13. Source material and references
 

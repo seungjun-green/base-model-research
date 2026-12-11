@@ -45,10 +45,10 @@ reopens the saved experiment. All notebooks launch the same Python package.
 2. `01_prepare_data.ipynb`: prepare the common dataset once.
 3. `02_standard_proxy_search.ipynb`: standard family's 32 trials.
    Before notebook 03, run [the Hugging Face upload notebook](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/01_upload_data_to_hf.ipynb) once on a Colab CPU. Give it a write token. It uploads the prepared Drive corpus to the private dataset `<your-HF-username>/bmr-fineweb-edu-tinyllama`.
-4. `03_modified_proxy_search.ipynb`: previous attention with a learned weight per layer and no ReLU on the attention sum, using the standard proxy's 32 combinations.
+4. `03_modified_proxy_search.ipynb` runs the standard proxy's 32 combinations with `h = x + current_attention + alpha * previous_attention`. Layers 2–28 each learn one scalar. Layer 1 and the SwiGLU FFN use the standard residual updates.
 5. `04_train_standard_main.ipynb`: transfer the standard winning settings.
-6. `05_train_modified_main.ipynb`: original GELU-gated main model, which requires a winner from its original gated proxy.
-7. `06_benchmarks.ipynb`: run the five-model comparison.
+6. `05_train_modified_main.ipynb` trains the legacy GELU-gated main model and requires its original gated proxy winner. The learned-alpha winner from notebook 03 requires a matching main model, which is still pending.
+7. `06_benchmarks.ipynb` benchmarks the configured standard and legacy main checkpoints alongside three pretrained references.
 
 With your original `My Drive/bmr/data/fineweb_edu` upload, open the [optional 158M timing notebook](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/time_standard_main.ipynb)
 on the RTX PRO 6000. It trains one standard main model with a seeded random draw from the shared trials.
@@ -118,7 +118,7 @@ training stream. The 20th includes the last gradient update. Notebook 06 loads
 that final checkpoint from each completed run.
 
 Notebooks 04 and 05 find the standard and original GELU-gated winners, respectively, in the current experiment.
-To reuse one from a different experiment, set `WINNER` to its `best_hparams.json` path. They use the
+To reuse a winner from a different experiment for the same architecture family, set `WINNER` to its `best_hparams.json` path. They use the
 shared corpus and verify each winner's training settings and dataset fingerprint.
 Earlier weights-only files can still be evaluated with their original protocol.
 

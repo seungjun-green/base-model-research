@@ -1,10 +1,19 @@
 # Local implementation verification
 
+The current modified proxy uses one learned scalar on the previous layer's
+attention output in layers 2–28. The model tests check the scalar's shape and
+zero initialization, gradient flow through the previous attention output, and
+the FFN residual. A separate test checks that the no-ReLU proxy produces the
+same logits as the standard decoder at initialization with the same seed.
+[Architecture tests](../tests/test_models.py)
+
+## Historical verification of the standard and GELU-gated models
+
 Verified on 2026-11-12 with Python 3.12.7, PyTorch 2.13.0 (CPU/macOS),
 `mup` 1.0.0, NumPy 2.1.2, Transformers 5.15.0, Datasets 4.5.0, and
 LM Evaluation Harness 0.4.13.
 
-The automated suite checks:
+The automated suite at that revision covered the following checks.
 
 - Exact unique parameter counts and derived 20× token budgets for all four full configurations,
   using meta-device construction without allocating the full models.

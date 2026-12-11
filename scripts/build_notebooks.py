@@ -590,6 +590,96 @@ proxy_search_notebook(
     followup="modified2",
 )
 
+followup_manifests = {
+    name: json.loads((ROOT / f"experiments/{name}_followup.json").read_text())
+    for name in ("standard", "modified2")
+}
+notebook(
+    "standard_and_modified2_proxy_followup.ipynb",
+    "Standard and modified2 proxy follow-ups on one GPU",
+    [
+        markdown("""
+            **Run All** trains S1–S8 on the standard proxy, then M1–M8 on modified2, which learns
+            separate weights for the previous attention and FFN outputs. Each architecture uses the
+            eight settings from its own follow-up notebook and trains on 20 tokens per parameter per trial.
+
+            Both sweeps share the downloaded shards. Each saves `results.csv` and `best_hparams.json`
+            in its original results folder. Rerunning on the same volume skips finished trials.
+            An interrupted proxy trial restarts from its seed.
+        """),
+        code(
+            textwrap.dedent("""
+                # Reuse the same runs and trainer revisions as the individual notebooks.
+                modified2_runs = RUNS.with_name("modified2_proxy_followup_8")
+                modified2_repo = setup_colab(WORKSPACE, modified2_runs, benchmark=False)
+                sweeps = {
+                    "standard": (REPO, RUNS, "standard"),
+                    "modified2": (modified2_repo, modified2_runs, "attention_ffn_alpha"),
+                }
+            """).strip()
+            + f"\n\nmanifests = {pformat(followup_manifests, width=110, sort_dicts=False)}"
+        ),
+        code(
+            "# Download the shared proxy shards once\n"
+            + HF_ACCOUNT
+            + "\n\n"
+            + textwrap.dedent("""
+                targets = []
+                for name, (repo, runs, config) in sweeps.items():
+                    model = ModelConfig.load(repo / "configs/models" / f"{config}_proxy.yaml")
+                    if model.family != manifests[name]["family"]:
+                        raise ValueError(f"The {name} trial list and model configuration use different architectures.")
+                    targets.append(proxy_training_targets(repo, config))
+                PROXY_DATA = download_proxy_data(api, repo_id, DATA, max(targets))
+            """).strip()
+        ),
+        code("""
+            def train_followup(name, *, first_only=False):
+                repo, runs, config = sweeps[name]
+                manifest = manifests[name]
+                trials_file = runs / f"{name}_followup.json"
+                with run_lock(runs, blocking=True):
+                    dump_json(trials_file, manifest)
+                results = runs / "proxy" / manifest["family"]
+                print(f"{name} results: {results}", flush=True)
+                args = proxy_sweep_args(repo, runs, config, MICROBATCH_SIZE, PROXY_DATA)
+                command = [
+                    sys.executable, "-u", "-m", "base_model_research.cli", "sweep", *args,
+                    "--training", str(repo / "configs/training.yaml"),
+                    "--cache-dir", str(DATA), "--trials", str(trials_file),
+                ]
+                if first_only:
+                    command.extend(["--end", "1"])
+                # Import the trainer from this sweep's checkout even if the other sweep pinned a different commit.
+                run_with_progress(command, cwd=repo / "src")
+                winner = results / "best_hparams.json"
+                if winner.is_file():
+                    best = json.loads(winner.read_text())
+                    print(f"{name} winner: {best['trial_id']} · final validation loss {best['validation_loss']:.4f}")
+        """),
+        code("""
+            # Optional smoke run · first full-budget trial of each architecture
+            if RUN_SMOKE:
+                train_followup("standard", first_only=True)
+                train_followup("modified2", first_only=True)
+        """),
+        code("""
+            # Full run · eight standard trials, followed by eight modified2 trials
+            if RUN_FULL:
+                train_followup("standard")
+                train_followup("modified2")
+        """),
+    ],
+    experiment="standard_proxy_followup_8",
+    hub_proxy=True,
+    proxy_controls=code("""
+        # Run controls
+        MICROBATCH_SIZE = 16
+        RUN_SMOKE = False  # Train S1 and M1 in the smoke cell.
+        RUN_FULL = True    # Train all 16 trials, skipping finished trials.
+    """),
+)
+
 notebook(
     "compare_gate_variants.ipynb",
     "Compare three gated proxies on trial 000",

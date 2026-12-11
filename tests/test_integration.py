@@ -252,7 +252,7 @@ def test_actual_harness_evaluates_offline_task(monkeypatch, tiny_config, hp):
 
 def test_notebook_cells_are_valid_python_and_have_no_saved_outputs():
     notebooks = list(Path("notebooks").glob("*.ipynb"))
-    assert len(notebooks) == 16
+    assert len(notebooks) == 17
     for path in [*notebooks, Path("notebooks/local/01_prepare_data.ipynb")]:
         notebook = json.loads(path.read_text())
         if path.parent.name == "local":
@@ -266,6 +266,93 @@ def test_notebook_cells_are_valid_python_and_have_no_saved_outputs():
             if cell["cell_type"] == "code":
                 assert cell["execution_count"] is None and not cell["outputs"]
                 compile(cell["source"], str(path), "exec")
+
+
+def test_combined_followup_runs_both_sweeps_and_skips_completed_trials(
+    tmp_path, tiny_config, training_config, corpus, monkeypatch
+):
+    import csv
+    import runpy
+    from dataclasses import asdict
+    from unittest.mock import Mock
+
+    import huggingface_hub
+
+    from base_model_research import cli
+    from base_model_research.config import ModelConfig
+    from base_model_research.search import load_trials
+
+    notebook = Path("notebooks/standard_and_modified2_proxy_followup.ipynb")
+    cells = [c["source"] for c in json.loads(notebook.read_text())["cells"] if c["cell_type"] == "code"]
+    env = runpy.run_path("scripts/colab_proxy.py")
+    env.update(WORKSPACE=tmp_path, REPO=tmp_path / "standard", DATA=tmp_path / "cache", sys=sys)
+    results_root = tmp_path / "runs"
+    env["RUNS"] = results_root / "standard_proxy_followup_8"
+    env["setup_colab"] = Mock(return_value=tmp_path / "modified2")
+    env["download_proxy_data"] = Mock(return_value=corpus)
+    monkeypatch.setattr(huggingface_hub, "get_token", lambda: "test-token")
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda token: Mock(whoami=lambda: {"name": "tester"}))
+
+    def execute(cell):
+        exec(compile(cell, str(notebook), "exec"), env)  # noqa: S102 - run the checked-in notebook cells
+
+    execute(cells[1])
+    assert env["RUN_FULL"] and not env["RUN_SMOKE"] and env["MICROBATCH_SIZE"] == 16
+    execute(cells[3])
+    budgets = []
+    for name, (repo, runs, config) in env["sweeps"].items():
+        assert runs == results_root / f"{name}_proxy_followup_8"
+        manifest = load_trials(f"experiments/{name}_followup.json")
+        assert env["manifests"][name] == manifest
+        family = ModelConfig.load(f"configs/models/{config}_proxy.yaml").family
+        assert manifest["family"] == family
+        model = replace(tiny_config, family=family, n_layers=2)
+        (repo / "configs/models").mkdir(parents=True)
+        (repo / "src").mkdir()
+        (repo / f"configs/models/{config}_proxy.yaml").write_text(yaml.safe_dump(asdict(model)))
+        (repo / "configs/training.yaml").write_text(yaml.safe_dump(asdict(training_config)))
+        budgets.append(env["proxy_training_targets"](repo, config))
+    execute(cells[4])
+    env["download_proxy_data"].assert_called_once()
+    assert env["download_proxy_data"].call_args.args[1:] == (
+        "tester/bmr-fineweb-edu-tinyllama",
+        env["DATA"],
+        max(budgets),
+    )
+
+    def run_on_cpu(command, *, cwd):
+        model_path = Path(command[command.index("--model") + 1])
+        assert cwd == model_path.parents[2] / "src"
+        assert command[command.index("--data") + 1] == str(corpus)
+        with monkeypatch.context() as patch:
+            patch.chdir(cwd)
+            patch.setattr(sys, "argv", ["bmr", *command[4:], "--device", "cpu"])
+            cli.main()
+
+    launch = Mock(side_effect=run_on_cpu)
+    env.update(MICROBATCH_SIZE=2, RUN_SMOKE=True, run_with_progress=launch)
+    execute(cells[5])
+    execute(cells[6])
+    smoke = {p: p.stat().st_mtime_ns for p in results_root.rglob("result.json")}
+    assert {p.parent.name for p in smoke} == {"S1", "M1"}
+    execute(cells[7])
+    assert all(p.stat().st_mtime_ns == timestamp for p, timestamp in smoke.items())
+    for name, (_, runs, _) in env["sweeps"].items():
+        manifest = env["manifests"][name]
+        folder = runs / "proxy" / manifest["family"]
+        with (folder / "results.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert [row["trial_id"] for row in rows] == [t["id"] for t in manifest["trials"]]
+        assert all(row["status"] == "complete" for row in rows)
+        assert json.loads((folder / "best_hparams.json").read_text())["validation_loss"] == min(
+            float(row["validation_loss"]) for row in rows
+        )
+    assert [c.kwargs["cwd"].parent.name for c in launch.call_args_list] == [
+        "standard",
+        "modified2",
+        "standard",
+        "modified2",
+    ]
 
 
 @pytest.mark.parametrize("family", ["previous_attention_relu", "previous_attention_relu_with_alpha"])
