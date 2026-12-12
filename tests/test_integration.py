@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from base_model_research.config import load_mapping
+from base_model_research.config import ATTENTION_FFN_ALPHA_FAMILY, ModelConfig, load_mapping
 from base_model_research.data import TokenCorpus, prepare_data
 from base_model_research.evaluation import make_harness_model
 from base_model_research.parameterization import build_model
@@ -59,7 +59,7 @@ def test_copy_prepared_data_recovers_an_interrupted_transfer(tmp_path, corpus, m
         copy_prepared_data(saved, fresh)
 
 
-@pytest.mark.parametrize("family", ["standard", "modified"])
+@pytest.mark.parametrize("family", ["standard", "modified", ATTENTION_FFN_ALPHA_FAMILY])
 def test_main_cli_transfers_winner_and_records_provenance(
     tmp_path, monkeypatch, tiny_config, hp, training_config, corpus, family
 ):
@@ -69,6 +69,8 @@ def test_main_cli_transfers_winner_and_records_provenance(
     from base_model_research.storage import load_checkpoint
 
     proxy = replace(tiny_config, family=family)
+    if family == ATTENTION_FFN_ALPHA_FAMILY:
+        proxy = replace(proxy, n_layers=2)
     model = proxy.at_width(4)
     model_path, training_path, winner_path = (
         tmp_path / name for name in ("main.yaml", "training.yaml", "best_hparams.json")
@@ -118,6 +120,80 @@ def test_main_cli_transfers_winner_and_records_provenance(
     assert checkpoint["consumed_tokens"] == result["token_budget"]
     assert checkpoint["identity"]["selection"] == json.loads(winner_path.read_text())
     assert checkpoint["identity"]["model"]["d_model"] == 4 * proxy.d_model
+    if family == ATTENTION_FFN_ALPHA_FAMILY:
+        assert (
+            sum(
+                name.endswith((".previous_attention_alpha", ".previous_ffn_alpha"))
+                for name in checkpoint["model"]
+            )
+            == 2
+        )
+
+
+@pytest.mark.parametrize(
+    ("notebook", "label", "winner_folder", "trial", "config"),
+    [
+        ("04_train_standard_main", "standard", "standard/followup", "S5", "standard_main"),
+        ("05_train_modified_main", "modified2", "modified2", "trial_031", "attention_ffn_alpha_main"),
+    ],
+)
+def test_main_notebook_transfers_selected_winner_and_resumes(
+    tmp_path, monkeypatch, notebook, label, winner_folder, trial, config
+):
+    from unittest.mock import Mock
+
+    import huggingface_hub
+
+    path = Path("notebooks") / f"{notebook}.ipynb"
+    cells = [cell["source"] for cell in json.loads(path.read_text())["cells"] if cell["cell_type"] == "code"]
+    monkeypatch.setenv("BMR_WORKSPACE", str(tmp_path))
+    env = {"sys": sys, "json": json, "REPO": Path.cwd(), "run_with_progress": Mock()}
+
+    def execute(cell):
+        exec(compile(cell, str(path), "exec"), env)  # noqa: S102 - run the checked-in notebook cells
+
+    execute(cells[0])
+    execute(cells[1])
+    execute(cells[3])
+    winner = json.loads((Path("results/proxy") / winner_folder / "best_hparams.json").read_text())
+    assert json.loads(env["WINNER"].read_text()) == winner and winner["trial_id"] == trial
+    assert ModelConfig.load(env["MODEL"]) == ModelConfig.load(f"configs/models/{config}.yaml")
+    assert env["OUTPUT"] == tmp_path / "runs" / "standard_vs_modified2_160m" / "main" / label
+
+    snapshot = Mock(return_value=str(tmp_path / "snapshot"))
+    monkeypatch.setattr(huggingface_hub, "get_token", lambda: "test-token")
+    monkeypatch.setattr(
+        huggingface_hub, "HfApi", lambda token: Mock(token=token, whoami=lambda: {"name": "tester"})
+    )
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    execute(cells[4])
+    snapshot.assert_called_once_with(
+        repo_id="tester/bmr-fineweb-edu-tinyllama",
+        repo_type="dataset",
+        token="test-token",
+        cache_dir=env["DATA"].parent / "hf_main_corpus",
+    )
+    execute(cells[5])
+    command = env["run_with_progress"].call_args.args[0]
+    assert command[command.index("--data") + 1] == snapshot.return_value
+    assert command[command.index("--model") + 1] == str(env["MODEL"])
+    assert command[command.index("--hyperparameters") + 1] == str(env["WINNER"])
+    assert "--resume" not in command and command[command.index("--microbatch-size") + 1] == "4"
+
+    env.update(USE_GOOGLE_DRIVE=True, storage=tmp_path / "drive")
+    drive_data = env["storage"] / "data/fineweb_edu_tinyllama"
+    drive_data.mkdir(parents=True)
+    (drive_data / "manifest.json").write_text("{}")
+    execute(cells[4])
+    assert env["data_args"] == ["--data", drive_data, "--cache-dir", env["DATA"].parent / "cached_shards"]
+    env["OUTPUT"].mkdir(parents=True)
+    (env["OUTPUT"] / "run.json").write_text(
+        json.dumps({"training": {"microbatch_size": 2, "activation_checkpointing": True}})
+    )
+    execute(cells[5])
+    command = env["run_with_progress"].call_args.args[0]
+    assert "--resume" in command and "--activation-checkpointing" in command
+    assert command[command.index("--microbatch-size") + 1] == "2"
 
 
 def test_sweeps_select_separate_winners_from_shared_trials(tmp_path, tiny_config, training_config, corpus):
@@ -838,9 +914,11 @@ def test_changed_sweep_stops_before_starting_next_trial(tmp_path, corpus, traini
     assert not (output / "standard" / "trial_001").exists()
 
 
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize(
+    "version,label", [(1, "standard"), (2, "standard"), (3, "standard"), (3, "modified2")]
+)
 def test_benchmark_loads_once_and_identifies_the_scored_checkpoint(
-    tmp_path, tiny_config, hp, training_config, corpus, monkeypatch, version
+    tmp_path, tiny_config, hp, training_config, corpus, monkeypatch, version, label
 ):
     from dataclasses import asdict
     from unittest.mock import Mock
@@ -854,6 +932,8 @@ def test_benchmark_loads_once_and_identifies_the_scored_checkpoint(
     lm_eval = pytest.importorskip("lm_eval")
     transformers = pytest.importorskip("transformers")
     config = tiny_config.at_width(4)
+    if label == "modified2":
+        config = replace(config, family=ATTENTION_FFN_ALPHA_FAMILY, n_layers=2)
     model = build_model(config, hp)
     payload = {
         "identity": {
@@ -917,7 +997,7 @@ def test_benchmark_loads_once_and_identifies_the_scored_checkpoint(
                 settings,
                 output,
                 "cpu",
-                standard=directory,
+                **{label: directory},
                 tokenizer_path=corpus / "tokenizer",
                 include_references=False,
             )
@@ -929,10 +1009,10 @@ def test_benchmark_loads_once_and_identifies_the_scored_checkpoint(
         settings,
         output,
         "cpu",
-        standard=directory,
+        **{label: directory},
         tokenizer_path=corpus / "tokenizer",
         include_references=False,
     )
     loader.assert_called_once()
-    record = json.loads((output / "standard" / "fixture.json").read_text())
+    record = json.loads((output / label / "fixture.json").read_text())
     assert record["identity"]["model"]["model_sha256"] == file_sha256(original)

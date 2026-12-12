@@ -14,9 +14,7 @@ two Adam moments. Budget about 38 GB per main model, or 76 GB for both, plus the
 
 Notebook 00 reports the GPU, runs CPU correctness checks, records activation
 magnitudes across widths, and profiles all four models in one cell. If a profile
-runs out of memory, reduce `MICROBATCH_SIZE` in that cell and rerun it. New training
-runs use the profile's activation checkpointing setting. Main runs also use the profiled
-microbatch size. Each proxy notebook has its own microbatch control. The global batch size stays at 128.
+runs out of memory, reduce `MICROBATCH_SIZE` in that cell and rerun it. Each proxy and main training notebook has its own microbatch control. Main runs default to 4 sequences per microbatch and restore their saved settings on resume. The global batch size stays at 128.
 
 ## GitHub and environment
 
@@ -46,9 +44,9 @@ reopens the saved experiment. All notebooks launch the same Python package.
 3. `02_standard_proxy_search.ipynb`: standard family's 32 trials.
    Before notebook 03, run [the Hugging Face upload notebook](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/01_upload_data_to_hf.ipynb) once on a Colab CPU. Give it a write token. It uploads the prepared Drive corpus to the private dataset `<your-HF-username>/bmr-fineweb-edu-tinyllama`.
 4. `03_modified_proxy_search.ipynb` runs the standard proxy's 32 combinations with `h = x + current_attention + alpha * previous_attention`. Layers 2–28 each learn one scalar. Layer 1 and the SwiGLU FFN use the standard residual updates.
-5. `04_train_standard_main.ipynb`: transfer the standard winning settings.
-6. `05_train_modified_main.ipynb` trains the legacy GELU-gated main model and requires its original gated proxy winner. The learned-alpha winner from notebook 03 requires a matching main model, which is still pending.
-7. `06_benchmarks.ipynb` benchmarks the configured standard and legacy main checkpoints alongside three pretrained references.
+5. `04_train_standard_main.ipynb` trains Standard using the follow-up winner `S5`.
+6. `05_train_modified_main.ipynb` trains Modified2 using `trial_031` from its original 32 trials. Layers 2–28 learn separate attention and FFN scalars.
+7. `06_benchmarks.ipynb` scores the completed Standard and Modified2 main checkpoints alongside three pretrained references.
 
 With your original `My Drive/bmr/data/fineweb_edu` upload, open the [optional 158M timing notebook](https://colab.research.google.com/github/seungjun-green/base-model-research/blob/main/notebooks/time_standard_main.ipynb)
 on the RTX PRO 6000. It trains one standard main model with a seeded random draw from the shared trials.
@@ -117,9 +115,7 @@ Each checkpoint contains the updated weights, optimizer state and position in th
 training stream. The 20th includes the last gradient update. Notebook 06 loads
 that final checkpoint from each completed run.
 
-Notebooks 04 and 05 find the standard and original GELU-gated winners, respectively, in the current experiment.
-To reuse a winner from a different experiment for the same architecture family, set `WINNER` to its `best_hparams.json` path. They use the
-shared corpus and verify each winner's training settings and dataset fingerprint.
+Notebooks 04 and 05 include their selected proxy records and verify the shared training settings and dataset fingerprint. On RunPod they can download the full prepared corpus using `HF_TOKEN`. Their outputs go under `runs/standard_vs_modified2_160m/main/standard/` and `runs/standard_vs_modified2_160m/main/modified2/`, relative to `My Drive/bmr` on Colab or `/workspace/bmr` on RunPod.
 Earlier weights-only files can still be evaluated with their original protocol.
 
 For a self-hosted runtime with local storage, set `USE_GOOGLE_DRIVE = False` and choose a persistent

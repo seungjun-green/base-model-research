@@ -58,7 +58,7 @@ HF_ACCOUNT = textwrap.dedent("""
 """).strip()
 
 
-def hub_proxy_storage(experiment):
+def hub_proxy_storage(experiment, data_folder="hf_proxy_shards"):
     return code(f"""
         # Experiment storage
         import os
@@ -71,7 +71,7 @@ def hub_proxy_storage(experiment):
             default_workspace = "/content/bmr"
         WORKSPACE = Path(os.environ.get("BMR_WORKSPACE", default_workspace)).expanduser().resolve()
         EXPERIMENT = "{experiment}"
-        DATA = WORKSPACE / "data" / "hf_proxy_shards"
+        DATA = WORKSPACE / "data" / "{data_folder}"
         if USE_GOOGLE_DRIVE:
             from google.colab import drive
             drive.mount("/content/drive")
@@ -87,49 +87,6 @@ BOOTSTRAP = """
     def run(*arguments):
         subprocess.run([sys.executable, "-m", "base_model_research.cli", *map(str, arguments)],
                        cwd=REPO, check=True)
-"""
-
-
-TRAINING_LAUNCHER = """
-    # Training runs in a subprocess of the same Python; tqdm renders in the notebook.
-    sys.path.insert(0, str(REPO / "src"))
-    from base_model_research.progress import run_with_progress
-
-    def training_data():
-        print(f"Checking the prepared dataset at {SAVED_DATA}…", flush=True)
-        if not (SAVED_DATA / "manifest.json").is_file():
-            raise FileNotFoundError(f"Run notebook 01 to prepare the shared dataset at {SAVED_DATA}.")
-        if SAVED_DATA == DATA:
-            return ["--data", SAVED_DATA]
-        local_manifest = DATA / "manifest.json"
-        if local_manifest.is_file() and local_manifest.read_bytes() == (SAVED_DATA / "manifest.json").read_bytes():
-            print("Using the prepared copy on the runtime SSD.", flush=True)
-            return ["--data", DATA]
-        from inspect import signature
-        from base_model_research.data import TokenCorpus
-        if "cache_dir" in signature(TokenCorpus).parameters:
-            print("Training will cache each shard on the runtime SSD when it is first read.", flush=True)
-            return ["--data", SAVED_DATA, "--cache-dir", DATA.parent / "cached_shards"]
-        print("The pinned trainer requires a full local copy. Copying the prepared corpus…", flush=True)
-        run("copy-data", "--source", SAVED_DATA, "--destination", DATA)
-        return ["--data", DATA]
-
-    def run_training(command_name, model_name, run_record, *arguments):
-        # Existing runs keep their settings. New runs use the profile from 00 or the training config.
-        print(f"Reading saved settings for {model_name}…", flush=True)
-        settings_file = run_record if run_record.is_file() else RUNS / f"{model_name}_profile.json"
-        memory_options = []
-        if settings_file.is_file():
-            settings = json.loads(settings_file.read_text())["training"]
-            memory_options = ["--microbatch-size", str(settings["microbatch_size"])]
-            if settings["activation_checkpointing"]:
-                memory_options.append("--activation-checkpointing")
-        command = [sys.executable, "-u", "-m", "base_model_research.cli", command_name,
-                   "--model", f"configs/models/{model_name}.yaml", *map(str, arguments),
-                   *memory_options, "--progress-events"]
-        print(f"Launching {model_name}. The update bar appears after the trainer checks "
-              "saved runs and initializes the model.", flush=True)
-        run_with_progress(command, cwd=REPO)
 """
 
 
@@ -158,7 +115,6 @@ def notebook(
     *,
     proxy_controls=None,
     hub_proxy=False,
-    training=False,
     benchmark=False,
     gpu=True,
     experiment="standard_vs_gated_160m_tinyllama",
@@ -181,8 +137,6 @@ def notebook(
             bootstrap += "\n" + (ROOT / "scripts" / "hub_proxy.py").read_text()
     else:
         bootstrap += textwrap.dedent(BOOTSTRAP)
-        if training:
-            bootstrap += textwrap.dedent(TRAINING_LAUNCHER)
     runtime = "Select the RTX PRO 6000 GPU" if gpu else "Select a CPU runtime"
     instructions = (
         "Run on an RTX PRO 6000 in RunPod JupyterLab or Colab. Run the CPU upload notebook once first. "
@@ -980,29 +934,104 @@ notebook(
     experiment="proxy_previous_attention_relu_with_alpha",
 )
 
-for family, number, proxy_number in (("standard", "04", "02"), ("modified", "05", "03")):
-    notebook(
-        f"{number}_train_{family}_main.ipynb",
-        f"Train the {family} ~160M main model from scratch",
+MAIN_EXPERIMENT = "standard_vs_modified2_160m"
+for filename, label, family, winner_folder in (
+    ("04_train_standard_main.ipynb", "Standard", "standard", "standard/followup"),
+    ("05_train_modified_main.ipynb", "Modified2", "modified2", "modified2"),
+):
+    winner = json.loads((ROOT / "results/proxy" / winner_folder / "best_hparams.json").read_text())
+    write_notebook(
+        filename,
         [
             markdown(
-                "Trains once through this family's token budget and validates at 5% intervals. "
-                "Each of the 20 validations saves the model weights and optimizer state to Drive. "
-                "The 20th save includes the final optimizer update. Rerun this notebook to continue "
-                "from the latest completed save. Allow about 38 GB on Drive per main model."
+                f"# Train the ~158M {label} model with μP\n\n"
+                f"Run All on a RunPod or Colab GPU. Transfer `{winner['trial_id']}` "
+                f"(proxy validation loss {winner['validation_loss']:.4f}) from width 144 to 576. "
+                "The notebook includes the selected settings. Colab uses the prepared Drive corpus "
+                "when available. RunPod downloads the corpus using your Hugging Face read token."
+                + (
+                    "\n\nLayers 2–28 learn separate, zero-initialized attention and FFN scalars. "
+                    "The attention residual is `h = x + current_attention + alpha_attn * previous_attention`. "
+                    "The FFN residual is `output = h + current_ffn + alpha_ffn * previous_ffn`. "
+                    "Layer 1 uses the standard residuals."
+                    if family == "modified2"
+                    else ""
+                )
             ),
-            code(f'''
-            OUTPUT = RUNS / "main" / "{family}"
-            WINNER = RUNS / "proxy" / "{family}" / "best_hparams.json"
-            if not WINNER.is_file():
-                raise FileNotFoundError("Enable RUN_FULL in notebook {proxy_number} "
-                                        f"and finish the {family} proxy search to create {{WINNER}}.")
-            options = ["--resume"] if (OUTPUT / "run.json").exists() else []
-            run_training("train", "{family}_main", OUTPUT / "run.json", "--hyperparameters", WINNER,
-                *training_data(), "--output", OUTPUT, *options)
-        '''),
+            hub_proxy_storage(MAIN_EXPERIMENT, data_folder="fineweb_edu_tinyllama"),
+            code("""
+                MICROBATCH_SIZE = 4  # Sequences per microbatch on a new run; global batch size is 128.
+            """),
+            code(
+                (ROOT / "scripts/colab_setup.py").read_text()
+                + "\nREPO = setup_colab(WORKSPACE, RUNS, benchmark=False)\n"
+                + 'sys.path.insert(0, str(REPO / "src"))\n'
+                + "from base_model_research.progress import run_with_progress"
+            ),
+            code(
+                f"selected = {pformat(winner, width=100, sort_dicts=False)}\n"
+                + textwrap.dedent(f"""
+                    from dataclasses import asdict
+                    import yaml
+                    from base_model_research.config import ModelConfig, dump_json
+                    from base_model_research.storage import run_lock
+
+                    OUTPUT = RUNS / "main" / "{family}"
+                    inputs = RUNS / "selections" / "{family}"
+                    WINNER = inputs / "best_hparams.json"
+                    MODEL = inputs / "main.yaml"
+                    main_model = ModelConfig(**selected["model"]).at_width(4)
+                    with run_lock(inputs, blocking=True):
+                        dump_json(WINNER, selected)
+                        pending_model = inputs / "main.yaml.tmp"
+                        pending_model.write_text(yaml.safe_dump(asdict(main_model)))
+                        pending_model.replace(MODEL)
+                    print(f"Transferring {{selected['family']}} {{selected['trial_id']}} with μP.")
+                    print(selected["hyperparameters"])
+                    print("Checkpoint folder:", OUTPUT / "checkpoints")
+                """)
+            ),
+            code(
+                textwrap.dedent("""
+                    drive_data = storage / "data" / "fineweb_edu_tinyllama"
+                    if (DATA / "manifest.json").is_file():
+                        data_args = ["--data", DATA]
+                    elif USE_GOOGLE_DRIVE and (drive_data / "manifest.json").is_file():
+                        data_args = ["--data", drive_data, "--cache-dir", DATA.parent / "cached_shards"]
+                    else:
+                """).lstrip()
+                + textwrap.indent(HF_ACCOUNT, "    ")
+                + textwrap.dedent("""
+                        from huggingface_hub import snapshot_download
+                        corpus = snapshot_download(repo_id=repo_id, repo_type="dataset", token=api.token,
+                                                  cache_dir=DATA.parent / "hf_main_corpus")
+                        data_args = ["--data", corpus]
+                    print("Training corpus:", data_args[1])
+                """)
+            ),
+            markdown(
+                "Train from scratch on 20 tokens per parameter. Each of the 20 validations saves the "
+                "weights and optimizer state, including after the final update. Allow about 38 GB of "
+                "persistent storage per model plus about 13 GB for the shared corpus. Rerun on the "
+                "same volume to resume from the latest validation checkpoint."
+            ),
+            code("""
+                record = OUTPUT / "run.json"
+                command = [sys.executable, "-u", "-m", "base_model_research.cli", "train",
+                           "--model", str(MODEL), "--hyperparameters", str(WINNER), *map(str, data_args),
+                           "--output", str(OUTPUT), "--progress-events"]
+                if record.is_file():
+                    saved_training = json.loads(record.read_text())["training"]
+                    command.extend(["--resume", "--microbatch-size", str(saved_training["microbatch_size"])])
+                    if saved_training["activation_checkpointing"]:
+                        command.append("--activation-checkpointing")
+                else:
+                    command.extend(["--microbatch-size", str(MICROBATCH_SIZE)])
+                print("Starting training. The progress bar shows completed optimizer updates.", flush=True)
+                run_with_progress(command, cwd=REPO)
+            """),
         ],
-        training=True,
+        {"accelerator": "GPU", "colab": {"name": filename}},
     )
 
 notebook(
@@ -1100,18 +1129,20 @@ notebook(
         code("""
         # Use 10 for a quick check or None for the full benchmarks. Results are stored separately.
         LIMIT = None
-        for family, notebook_number in (("standard", "04"), ("modified", "05")):
-            result = RUNS / "main" / family / "result.json"
+        main_runs = RUNS.parent / "standard_vs_modified2_160m" / "main"
+        for family, notebook_number in (("standard", "04"), ("modified2", "05")):
+            result = main_runs / family / "result.json"
             if not result.is_file() or json.loads(result.read_text())["status"] != "complete":
                 raise RuntimeError(f"Finish notebook {notebook_number} to benchmark the {family} main model.")
         OUTPUT = RUNS / ("benchmarks_debug" if LIMIT is not None else "benchmarks")
         options = ["--limit", LIMIT] if LIMIT is not None else []
         run("environment", "--output", RUNS / "environment.benchmark.json")
-        run("benchmark", "--standard", RUNS / "main" / "standard" / "checkpoints",
-            "--modified", RUNS / "main" / "modified" / "checkpoints",
+        run("benchmark", "--standard", main_runs / "standard" / "checkpoints",
+            "--modified2", main_runs / "modified2" / "checkpoints",
             "--tokenizer", SAVED_DATA / "tokenizer", "--output", OUTPUT, *options)
         print((OUTPUT / "comparison.csv").read_text())
     """),
     ],
     benchmark=True,
+    experiment=MAIN_EXPERIMENT + "_evaluation",
 )

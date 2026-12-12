@@ -16,6 +16,7 @@ EXPECTED_COUNTS = {
     "modified_proxy": 13_326_363,
     "attention_ffn_alpha_proxy": 13_326_390,
     "standard_main": 157_814_784,
+    "attention_ffn_alpha_main": 157_814_838,
     "modified_main": 158_395_392,
 }
 

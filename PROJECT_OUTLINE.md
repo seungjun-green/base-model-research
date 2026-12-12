@@ -1,14 +1,14 @@
 # Base Model Architecture Research Project
 
-Updated December 8, 2026. Both 32-trial proxy sweeps are complete. [Experiment progress and saved results](progress.md)
+Updated December 12, 2026. The full-size comparison now uses Standard and Modified2. [Experiment progress](progress.md) · [Proxy results and model selection](write-up.md)
 
 ## 1. Research objective
 
 The new proxy tests reuse on **both** residuals. For layers 2–28 it adds `alpha_attn * previous_attention` to the attention sum and `alpha_ffn * previous_ffn` to the FFN sum. The two weights are independently trained scalars initialized at zero. Layer 1 uses ordinary residuals. This 13,326,390-parameter proxy has its own 32-trial sweep on the same hyperparameter list. [Attention and FFN sweep notebook](notebooks/03_attention_ffn_alpha_proxy_search.ipynb)
 
-In the completed attention-only comparison, the standard proxy used its ordinary attention residual. The modified proxy added the preceding layer’s attention output to that sum, weighted by one learned scalar per layer. Both used the same SwiGLU FFN residual. The tables below describe that comparison.
+After 32 shared trials and eight follow-ups per architecture, the full-size runs use Standard `S5` and Modified2 `trial_031`. Both scale from width 144 to 576. Modified2 has 157,814,838 parameters and trains on 3,156,296,760 tokens. [Standard notebook](notebooks/04_train_standard_main.ipynb) · [Modified2 notebook](notebooks/05_train_modified_main.ipynb) · [Modified2 config](configs/models/attention_ffn_alpha_main.yaml)
 
-Compare the two families on the same 32 hyperparameter combinations, then transfer each winner to a matching main model with μP. The standard main model is configured. The learned-alpha main model below is the proposed scale-up. Notebook 05 still runs the earlier GELU-gated model and requires a winner from that family. [Notebook 05](notebooks/05_train_modified_main.ipynb) · [Current main config](configs/models/modified_main.yaml)
+The original design tables below document the earlier attention-only comparison, including its proposed scale-up and compute estimate. The write-up records the equations and outcomes for all three proxy families. [Architecture comparison](write-up.md)
 
 ## 2. Model configurations
 

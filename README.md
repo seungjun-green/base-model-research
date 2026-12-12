@@ -1,9 +1,6 @@
 # Base model architecture research
 
-The PyTorch proxy experiments compare a standard Qwen3-style decoder with a
-decoder that learns how much previous-layer attention to add to the residual stream.
-Both train from scratch with μP on the same 32 hyperparameter combinations.
-The [project outline](PROJECT_OUTLINE.md) gives the decoder equations and the proposed main-model comparison.
+The PyTorch proxy experiments compare a standard Qwen3-style decoder with two variants that reuse outputs from the previous layer. The full-size comparison uses Standard and Modified2, which reuses both attention and FFN outputs. [Experiment write-up](write-up.md)
 
 ## Models and protocol
 
@@ -11,10 +8,12 @@ The [project outline](PROJECT_OUTLINE.md) gives the decoder equations and the pr
 |---|---:|---:|
 | Standard proxy | 13,326,336 | 266,526,720 |
 | Modified proxy (learned alpha) | 13,326,363 | 266,527,260 |
+| Modified2 proxy (attention and FFN alphas) | 13,326,390 | 266,527,800 |
 | Standard main | 157,814,784 | 3,156,295,680 |
-| Legacy modified main (GELU gates, notebook 05) | 158,395,392 | 3,167,907,840 |
+| Modified2 main (notebook 05) | 157,814,838 | 3,156,296,760 |
+| Legacy modified main (GELU gates) | 158,395,392 | 3,167,907,840 |
 
-All four models use the 32,000-token [TinyLlama tokenizer](https://huggingface.co/TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T).
+All models use the 32,000-token [TinyLlama tokenizer](https://huggingface.co/TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T).
 Regenerate FineWeb-Edu with notebook 01 for this experiment. Earlier Qwen-tokenized shards
 and checkpoints belong to the original experiment.
 All models have 28 layers, tied embeddings, QK normalization, RoPE, and SwiGLU.
@@ -26,9 +25,7 @@ preceding layer's projected attention output. Layers 2–28 each learn one
 zero-initialized scalar. Layer 1 uses the standard update. Both proxies pass
 the sum directly to `output = h + SwiGLU_FFN(RMSNorm(h))` with no ReLU on the sum.
 
-Both 32-trial sweeps are complete. The best final validation losses were **4.4548**
-for the standard proxy (trial 004) and **4.4732** for the modified proxy (trial 031).
-[Standard results](results/proxy/standard/results.csv) · [Modified results](results/proxy/modified/results.csv)
+Modified2 also adds a separately learned scalar times the preceding layer’s FFN output. All three 32-trial sweeps and the two eight-trial follow-ups are complete. [Proxy results and comparisons](write-up.md)
 
 Shared defaults: seed 42, context 2048, global batch 128, Adam betas (0.9, 0.95),
 epsilon 1e-8, zero weight decay, global gradient clipping 1.0, BF16 autocast with
@@ -137,18 +134,15 @@ tokenization from the beginning if necessary, and resumes a partial Drive copy.
 
 ## Main training
 
-Notebook 04 trains the standard main model. Notebook 05 and the second command
-below train the legacy GELU-gated model with its own proxy winner. Scaling the
-current learned-alpha proxy requires a matching main configuration and its
-trial 031 winner. [Proposed main model](PROJECT_OUTLINE.md#2-model-configurations)
+Notebook 04 transfers Standard `S5` (proxy loss 4.4100). Notebook 05 transfers Modified2 `trial_031` (4.5635), the best of its 40 trials. Each notebook includes its winner, builds a fresh model at four times the proxy width, and runs on Colab or RunPod. Both use the same prepared TinyLlama corpus. RunPod can download the full corpus from Hugging Face using `HF_TOKEN`. [Standard notebook](notebooks/04_train_standard_main.ipynb) · [Modified2 notebook](notebooks/05_train_modified_main.ipynb)
 
 ```bash
 bmr train --model configs/models/standard_main.yaml \
-  --hyperparameters runs/standard_vs_gated_160m_tinyllama/proxy/standard/best_hparams.json \
-  --data data/fineweb_edu_tinyllama --output runs/standard_vs_gated_160m_tinyllama/main/standard
-bmr train --model configs/models/modified_main.yaml \
-  --hyperparameters runs/standard_vs_gated_160m_tinyllama/proxy/modified/best_hparams.json \
-  --data data/fineweb_edu_tinyllama --output runs/standard_vs_gated_160m_tinyllama/main/modified
+  --hyperparameters results/proxy/standard/followup/best_hparams.json \
+  --data data/fineweb_edu_tinyllama --output runs/standard_vs_modified2_160m/main/standard
+bmr train --model configs/models/attention_ffn_alpha_main.yaml \
+  --hyperparameters results/proxy/modified2/best_hparams.json \
+  --data data/fineweb_edu_tinyllama --output runs/standard_vs_modified2_160m/main/modified2
 ```
 
 Use `--resume` to continue from the latest saved validation. Before the first save,
@@ -189,9 +183,9 @@ the notebook outputs and the optional self-hosted backup configuration.
 ## Evaluation
 
 ```bash
-bmr benchmark --standard runs/standard_vs_gated_160m_tinyllama/main/standard/checkpoints \
-  --modified runs/standard_vs_gated_160m_tinyllama/main/modified/checkpoints --tokenizer data/fineweb_edu_tinyllama/tokenizer \
-  --output runs/standard_vs_gated_160m_tinyllama/benchmarks
+bmr benchmark --standard runs/standard_vs_modified2_160m/main/standard/checkpoints \
+  --modified2 runs/standard_vs_modified2_160m/main/modified2/checkpoints --tokenizer data/fineweb_edu_tinyllama/tokenizer \
+  --output runs/standard_vs_modified2_160m_evaluation/benchmarks
 ```
 
 After both main runs finish, this evaluates each run's final checkpoint and the three pretrained

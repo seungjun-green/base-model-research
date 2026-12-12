@@ -82,6 +82,7 @@ def main():
     p.add_argument("--output", required=True)
     p.add_argument("--standard", help="Standard main checkpoint directory or file")
     p.add_argument("--modified", help="Modified main checkpoint directory or file")
+    p.add_argument("--modified2", help="Main checkpoint with learned attention and FFN residual weights")
     p.add_argument("--tokenizer", help="Prepared data/tokenizer directory")
     p.add_argument("--device", default="cuda")
     p.add_argument("--limit", type=int, help="Debug samples per task; results are labelled limited")
@@ -227,6 +228,7 @@ def main():
             args.tokenizer,
             args.limit,
             not args.no_references,
+            modified2=args.modified2,
         )
         print(f"Saved {len(result)} metric rows")
     else:

@@ -9,6 +9,7 @@ import torch
 from torch.nn import functional as F
 
 from .config import (
+    ATTENTION_FFN_ALPHA_FAMILY,
     SHARED_TRAINING_FIELDS,
     Hyperparameters,
     ModelConfig,
@@ -160,6 +161,8 @@ def benchmark(
     tokenizer_path=None,
     limit=None,
     include_references=True,
+    *,
+    modified2=None,
 ):
     from huggingface_hub import HfApi
     from lm_eval import simple_evaluate
@@ -170,7 +173,7 @@ def benchmark(
     environment = environment_report()
     specifications = []
     comparison_protocol = None
-    for family, path in (("standard", standard), ("modified", modified)):
+    for family, path in (("standard", standard), ("modified", modified), ("modified2", modified2)):
         if path:
             if not tokenizer_path:
                 raise ValueError("Supply the prepared dataset's tokenizer directory for our checkpoints")
@@ -182,9 +185,10 @@ def benchmark(
     if not specifications:
         raise ValueError("No models selected for evaluation")
     for name, path, metadata in specifications:
-        if name in ("standard", "modified"):
+        if metadata is None:
             model, payload = load_trained_model(path, device)
-            if model.config.family != name:
+            expected_family = ATTENTION_FFN_ALPHA_FAMILY if name == "modified2" else name
+            if model.config.family != expected_family:
                 raise ValueError(f"Wrong checkpoint family for {name}")
             version = payload.get("format_version", 1)
             if version in (2, 3):
@@ -269,7 +273,7 @@ def benchmark(
                 {"fingerprint": fingerprint, "identity": identity, "result": _serializable(result)},
             )
         del adapter
-        if name in ("standard", "modified"):
+        if metadata is None:
             del model
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
