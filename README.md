@@ -169,6 +169,8 @@ updated model weights, Adam optimizer state, schedule information, RNG state and
 training-token position. `checkpoints/latest.json` identifies the latest completed
 save by step and SHA-256 checksum. The final save includes the last optimizer update.
 
+Notebooks 04 and 05 also upload those checkpoints to a private Hugging Face model repository by default. Set the RunPod secret `HF_TOKEN` to a token that can create and write to `<your-HF-username>/bmr-main-checkpoints` and read the prepared dataset. All 20 checkpoints use about 38 GB of Hub storage per model. Set `UPLOAD_TO_HF = False` in the notebook for local saves only. [Backup and restore](docs/COLAB.md#hugging-face-checkpoint-backups)
+
 On hosted Colab, approve the Drive mount in **Experiment storage**. Checkpoints and
 results go under `My Drive/bmr/runs/`. Notebook 03 uses `learned_alpha_no_relu_proxy_sweep/`
 for the learned-alpha sweep. The standard and original GELU-gated experiments use

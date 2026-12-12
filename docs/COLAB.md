@@ -122,3 +122,11 @@ For a self-hosted runtime with local storage, set `USE_GOOGLE_DRIVE = False` and
 `BMR_WORKSPACE`. Command-line users with an authenticated `rclone` remote
 can use `bmr train --remote`, `bmr sweep --remote`, or `bmr sync` for backups.
 
+## Hugging Face checkpoint backups
+
+In notebooks 04 and 05, `UPLOAD_TO_HF = True` backs up the local validation checkpoints while training continues. Use a write-capable `HF_TOKEN` with permission to create or update the private model repository `<your-HF-username>/bmr-main-checkpoints`. The notebook prints the link to the run folder. Standard and Modified2 use separate folders, with one subfolder per run fingerprint. Allow about 38 GB of Hub storage per model.
+
+Each upload publishes the checkpoint files together with `checkpoints/latest.json` and `run.json`. A finished run also publishes `result.json` and `metrics.jsonl`. Wait for the training cell to finish before stopping the pod. If an upload fails, rerunning the updated notebook on the same volume catches up from the local files.
+
+To restore on a fresh RunPod volume, download the contents of the linked run folder to `/workspace/bmr/runs/standard_vs_modified2_160m/main/standard/` or `main/modified2/` under the same experiment. Place the backed-up `source.json` in `/workspace/bmr/runs/standard_vs_modified2_160m/` before running notebook setup. Use the package versions recorded in `run.json`. The training cell detects the restored run and resumes from its latest checkpoint.
+

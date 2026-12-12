@@ -948,7 +948,8 @@ for filename, label, family, winner_folder in (
                 f"Run All on a RunPod or Colab GPU. Transfer `{winner['trial_id']}` "
                 f"(proxy validation loss {winner['validation_loss']:.4f}) from width 144 to 576. "
                 "The notebook includes the selected settings. Colab uses the prepared Drive corpus "
-                "when available. RunPod downloads the corpus using your Hugging Face read token."
+                "when available. RunPod can download the corpus from Hugging Face. For checkpoint "
+                "backups, set HF_TOKEN to a token with write access to your personal model repository."
                 + (
                     "\n\nLayers 2–28 learn separate, zero-initialized attention and FFN scalars. "
                     "The attention residual is `h = x + current_attention + alpha_attn * previous_attention`. "
@@ -961,12 +962,14 @@ for filename, label, family, winner_folder in (
             hub_proxy_storage(MAIN_EXPERIMENT, data_folder="fineweb_edu_tinyllama"),
             code("""
                 MICROBATCH_SIZE = 4  # Sequences per microbatch on a new run; global batch size is 128.
+                UPLOAD_TO_HF = True  # Also back up every validation checkpoint to a private model repository.
             """),
             code(
                 (ROOT / "scripts/colab_setup.py").read_text()
                 + "\nREPO = setup_colab(WORKSPACE, RUNS, benchmark=False)\n"
                 + 'sys.path.insert(0, str(REPO / "src"))\n'
-                + "from base_model_research.progress import run_with_progress"
+                + "from base_model_research.progress import run_with_progress\n\n"
+                + (ROOT / "scripts/hub_checkpoints.py").read_text()
             ),
             code(
                 f"selected = {pformat(winner, width=100, sort_dicts=False)}\n"
@@ -991,31 +994,39 @@ for filename, label, family, winner_folder in (
                     print("Checkpoint folder:", OUTPUT / "checkpoints")
                 """)
             ),
-            code(
-                textwrap.dedent("""
-                    drive_data = storage / "data" / "fineweb_edu_tinyllama"
-                    if (DATA / "manifest.json").is_file():
-                        data_args = ["--data", DATA]
-                    elif USE_GOOGLE_DRIVE and (drive_data / "manifest.json").is_file():
-                        data_args = ["--data", drive_data, "--cache-dir", DATA.parent / "cached_shards"]
-                    else:
-                """).lstrip()
-                + textwrap.indent(HF_ACCOUNT, "    ")
-                + textwrap.dedent("""
-                        from huggingface_hub import snapshot_download
-                        corpus = snapshot_download(repo_id=repo_id, repo_type="dataset", token=api.token,
-                                                  cache_dir=DATA.parent / "hf_main_corpus")
-                        data_args = ["--data", corpus]
-                    print("Training corpus:", data_args[1])
-                """)
-            ),
+            code("""
+                from getpass import getpass
+                from huggingface_hub import HfApi, get_token, snapshot_download
+
+                drive_data = storage / "data" / "fineweb_edu_tinyllama"
+                have_local = (DATA / "manifest.json").is_file()
+                have_drive = USE_GOOGLE_DRIVE and (drive_data / "manifest.json").is_file()
+                if UPLOAD_TO_HF or not (have_local or have_drive):
+                    api = HfApi(token=get_token() or getpass("Hugging Face token (hidden): "))
+                    owner = api.whoami()["name"]
+                if UPLOAD_TO_HF:
+                    HF_CHECKPOINT_REPO = f"{owner}/bmr-main-checkpoints"
+                    print("Checkpoint backup:", f"https://huggingface.co/{HF_CHECKPOINT_REPO}")
+                if have_local:
+                    data_args = ["--data", DATA]
+                elif have_drive:
+                    data_args = ["--data", drive_data, "--cache-dir", DATA.parent / "cached_shards"]
+                else:
+                    corpus = snapshot_download(repo_id=f"{owner}/bmr-fineweb-edu-tinyllama", repo_type="dataset",
+                                               token=api.token, cache_dir=DATA.parent / "hf_main_corpus")
+                    data_args = ["--data", corpus]
+                print("Training corpus:", data_args[1])
+            """),
             markdown(
                 "Train from scratch on 20 tokens per parameter. Each of the 20 validations saves the "
                 "weights and optimizer state, including after the final update. Allow about 38 GB of "
                 "persistent storage per model plus about 13 GB for the shared corpus. Rerun on the "
-                "same volume to resume from the latest validation checkpoint."
+                "same volume to resume from the latest validation checkpoint. With UPLOAD_TO_HF enabled, "
+                "leave this cell running until the final upload finishes. Each checkpoint is about 1.9 GB."
             ),
             code("""
+                from contextlib import nullcontext
+
                 record = OUTPUT / "run.json"
                 command = [sys.executable, "-u", "-m", "base_model_research.cli", "train",
                            "--model", str(MODEL), "--hyperparameters", str(WINNER), *map(str, data_args),
@@ -1028,7 +1039,9 @@ for filename, label, family, winner_folder in (
                 else:
                     command.extend(["--microbatch-size", str(MICROBATCH_SIZE)])
                 print("Starting training. The progress bar shows completed optimizer updates.", flush=True)
-                run_with_progress(command, cwd=REPO)
+                backup = upload_checkpoints_during_training(api, HF_CHECKPOINT_REPO, OUTPUT) if UPLOAD_TO_HF else nullcontext()
+                with backup:
+                    run_with_progress(command, cwd=REPO)
             """),
         ],
         {"accelerator": "GPU", "colab": {"name": filename}},

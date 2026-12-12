@@ -140,6 +140,7 @@ def test_main_cli_transfers_winner_and_records_provenance(
 def test_main_notebook_transfers_selected_winner_and_resumes(
     tmp_path, monkeypatch, notebook, label, winner_folder, trial, config
 ):
+    from contextlib import nullcontext
     from unittest.mock import Mock
 
     import huggingface_hub
@@ -154,6 +155,9 @@ def test_main_notebook_transfers_selected_winner_and_resumes(
 
     execute(cells[0])
     execute(cells[1])
+    assert env["UPLOAD_TO_HF"] is True
+    backup = Mock(return_value=nullcontext())
+    env["upload_checkpoints_during_training"] = backup
     execute(cells[3])
     winner = json.loads((Path("results/proxy") / winner_folder / "best_hparams.json").read_text())
     assert json.loads(env["WINNER"].read_text()) == winner and winner["trial_id"] == trial
@@ -174,13 +178,14 @@ def test_main_notebook_transfers_selected_winner_and_resumes(
         cache_dir=env["DATA"].parent / "hf_main_corpus",
     )
     execute(cells[5])
+    backup.assert_called_once_with(env["api"], "tester/bmr-main-checkpoints", env["OUTPUT"])
     command = env["run_with_progress"].call_args.args[0]
     assert command[command.index("--data") + 1] == snapshot.return_value
     assert command[command.index("--model") + 1] == str(env["MODEL"])
     assert command[command.index("--hyperparameters") + 1] == str(env["WINNER"])
     assert "--resume" not in command and command[command.index("--microbatch-size") + 1] == "4"
 
-    env.update(USE_GOOGLE_DRIVE=True, storage=tmp_path / "drive")
+    env.update(USE_GOOGLE_DRIVE=True, UPLOAD_TO_HF=False, storage=tmp_path / "drive")
     drive_data = env["storage"] / "data/fineweb_edu_tinyllama"
     drive_data.mkdir(parents=True)
     (drive_data / "manifest.json").write_text("{}")
@@ -191,6 +196,7 @@ def test_main_notebook_transfers_selected_winner_and_resumes(
         json.dumps({"training": {"microbatch_size": 2, "activation_checkpointing": True}})
     )
     execute(cells[5])
+    assert backup.call_count == 1
     command = env["run_with_progress"].call_args.args[0]
     assert "--resume" in command and "--activation-checkpointing" in command
     assert command[command.index("--microbatch-size") + 1] == "2"
